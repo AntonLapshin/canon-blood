@@ -24,7 +24,11 @@ M5 career/shop/40 levels, M6 GitHub Pages ship.
 
 ## Build & run
 
-Requires Blood 0.0.30 (pinned; see PLAN.md §3.4) and `wasm-ld`:
+Requires Blood 0.0.30 (pinned; see PLAN.md §3.4), Clang 16+ (avoid
+23.1.5 — known loop-vectorization miscompile at -O2/-O3; 23.1.8+ is
+fine) and `wasm-ld` from lld (`sudo pacman -Syu clang lld` on
+Arch/Omarchy, `sudo apt install clang lld` on Debian/Ubuntu,
+`brew install lld` on macOS):
 
 ```sh
 curl -fsSL https://blood-lang.org/install.sh | sh
