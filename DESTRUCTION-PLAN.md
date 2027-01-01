@@ -111,24 +111,58 @@ Its fidelity does **not** mainly come from solver throughput. Ranked:
   win arpeggio) from packet-header deltas, gesture-init, compressor,
   14-voice cap, crackle throttle, `M` mute. No assets.
 
-### Phase B — ball + construction detail
+### Phase B — ball + construction detail (patch 0011, done)
 
-- Swept cannonball: segment-vs-OBB test per substep using previous
-  ball position (store in the two reserved ball fields), so thin
-  glass/drywall/tile cannot be tunneled at power 44.
-- Hardness local weld cutting on hard ball impact: weaken/cut welds
-  within a radius scaled by impact speed and weld kind (putty/nail
-  tear, mortar cracks, rivet/joinery resist), momentum already
-  capped by the impulse solve.
-- Authored detail: segmented long members (fascia, joists, garage
-  door) so they can break mid-span; hip roof option; interior rooms
-  beyond the single partition; window mullions; porch screen.
-  Watch the box-instance ceiling (511/512): new bodies need the
-  instance regions rebalanced first (e.g. 768 box / 256 others) or
-  scenery moved off boxes.
-- Bond creation by authored adjacency instead of pure distance, if
-  distance bonds start gluing things that should not be glued
-  (car wheels to driveway furniture, etc.).
+- Swept cannonball: segment-vs-OBB slab test per substep from the
+  ball's previous centre; on a genuine crossing the ball is rewound
+  to the entry point for the normal impulse solve, so thin
+  glass/drywall/shutters cannot be tunneled at power 44. Momentum
+  cap unchanged.
+- Hardness local weld cutting on hard ball impact (impact > 10):
+  welds within radius 0.40-1.0 (scaled by impact) cut if impact
+  exceeds 3.4x weld-kind hardness (putty 6 ... rivet 16.5), with
+  stress-proportional dust. Deliberately conservative: disabling it
+  moves the Level 1 14-shot scan by <1 point; it is for local
+  tearing feel, not global weakening.
+- Roof-falls fix (Anton's 0010 playtest: roof stayed up): fatigue
+  now accumulates from weld error > 0.045 at a rate scaled by
+  error/break-error, wakes only the sleeping partner (load
+  transfer without resetting settle timers), and snaps at
+  accumulated 700 if error exceeds 0.55x break. Plus body speed /
+  angular caps (20 u/s, 14 rad/s), pile damping, forced low-speed
+  sleep. Support-removal regression (delete low wall blocks, wake
+  the rest) is a permanent Blood test on both levels: Level 1 roof
+  average tile height 5.12 -> 1.29 by 3 s, Level 2 6.60 -> 1.42.
+  The 14-shot scan stays comparable to 0010 (47.2% vs 46.6%), so
+  the house was not simply weakened.
+- Scaling: MAX_BODIES 512 -> 768; instance regions rebalanced to
+  box 1536 / sphere 512 / cylinder 512 / cone 256 / plane 128 /
+  ring 128 (= 3072) in Blood and host; MAX_BONDS stays 4096
+  (Level 2 uses 3157). Decorative trim gets no welds — that alone
+  kept Level 2 under the bond cap. Arming cache is keyed by level;
+  same-level restart stays cached (~1.6 ms L1, ~2.5 ms L2).
+- Level system + Level 2: `reset(level)`, level in state/packet
+  headers, `cb_tick` level request (0/1/2), host Level 1/2 buttons,
+  keys 1/2, next-level button on the win banner, R restarts the
+  current level. Level 2 reproduces Anton's photo house (two-story
+  light warm-gray stucco block, garage wing front-left with taupe
+  raised-panel door, recessed coral entry door with glass slit and
+  tile awning, dark louvered shutters, muntin windows, gray
+  concrete-tile hip roofs at two heights, second-floor joists/floor
+  panels, partition, stairs, sparse furniture, paver
+  driveway/walkway, mulch beds, staked tree, lamp post, neighbour
+  silhouettes): 727 bodies, 3157 welds, win at 50%, 14-shot scan
+  48.3% (Level 1: 47.2%) — comparable difficulty. Weld thresholds
+  are armed with a 1.22x level factor on Level 2 (two-story loads).
+- Cut from Phase B: segmented long members (fascia/joists breaking
+  mid-span) and authored-adjacency bonds. Plastic welds still bend
+  in the solver but render straight. Revisit if sag visibility
+  matters more than another structure.
+- Known settle limit: after a full collapse, rubble KE decays but
+  awake counts stay high for a while (Level 2 scan + 5 s: KE ~56,
+  ~200 awake, score creep ~300). Idle stability is exact (0%
+  destroyed, KE 0, 0 awake over 10 s on both levels); pile jitter
+  is the remaining physics debt.
 
 ### Phase C — presentation depth
 

@@ -138,8 +138,8 @@ void main() {
     base *= 1.0 - seam * 0.20;
     base *= 0.94 + noise(lp.xy * 22.0 + lp.z * 17.0) * 0.11;
   } else if (mat == 12) {    // concrete roof tile: barrel ridges, local frame
-    float ridge = sin(lp.z * 30.0) * 0.5 + 0.5;
-    base *= 0.78 + ridge * 0.34;
+    float ridge = sin(lp.z * 18.0) * 0.5 + 0.5;
+    base *= 0.88 + ridge * 0.20;
     base *= 0.92 + noise(lp.xz * 9.0) * 0.16;
     rough = 0.7;
   } else if (mat == 13) {    // concrete slab/driveway: joints + stains
@@ -153,11 +153,51 @@ void main() {
   } else if (mat == 15) {    // palm fronds
     float rib = sin((lp.x + lp.y) * 18.0) * 0.5 + 0.5;
     base *= 0.78 + rib * 0.4;
+  } else if (mat == 16) {    // garage door raised panel, local frame
+    vec3 edgeDist = (vec3(0.5) - abs(vLocal)) * vScale;
+    float inset = smoothstep(0.02, 0.09, min(edgeDist.y, edgeDist.z));
+    base *= 0.82 + inset * 0.26;
+    base *= 0.95 + noise(lp.zy * 18.0) * 0.09;
+    rough = 0.6;
+  } else if (mat == 17) {    // louvered shutter slats, local frame
+    float slat = sin(lp.y * 85.0) * 0.5 + 0.5;
+    base *= 0.62 + slat * 0.55;
+    rough = 0.75;
+  } else if (mat == 18) {    // paver driveway: running bond, world frame
+    vec2 pp = vWorld.xz;
+    float row = floor(pp.y / 0.42);
+    pp.x += mod(row, 2.0) * 0.42;
+    vec2 cell = vec2(fract(pp.x / 0.84), fract(pp.y / 0.42));
+    float joint = smoothstep(0.06, 0.0, min(min(cell.x, 1.0 - cell.x) * 0.84, min(cell.y, 1.0 - cell.y) * 0.42));
+    float tone = hash(vec2(floor(pp.x / 0.84), row));
+    base *= (0.82 + tone * 0.30) * (1.0 - joint * 0.38);
+    base *= 0.94 + noise(vWorld.xz * 24.0) * 0.10;
+    rough = 0.9;
+  } else if (mat == 19) {    // mulch bed
+    base *= 0.72 + noise(vWorld.xz * 16.0) * 0.55;
+    base *= 0.9 + hash(floor(vWorld.xz * 30.0)) * 0.2;
+    rough = 1.0;
+  } else if (mat == 20) {    // muntin-grid window glass, local frame
+    rough = 0.08;
+    vec3 view0 = normalize(uCam - vWorld);
+    float fres = pow(1.0 - abs(dot(n, view0)), 2.0);
+    base = mix(base, vec3(0.85, 0.92, 0.98), fres * 0.65);
+    vec2 g = abs(fract(vec2(lp.z, lp.y) / 0.42) - 0.5);
+    float muntin = smoothstep(0.46, 0.5, max(g.x, g.y));
+    float frame = smoothstep(0.035, 0.0, min((0.5 - abs(vLocal.y)) * vScale.y, (0.5 - abs(vLocal.z)) * vScale.z));
+    base = mix(base, vec3(0.95), max(muntin, frame) * 0.92);
+    alpha = clamp(alpha + fres * 0.4 + max(muntin, frame) * 0.5, 0.0, 0.97);
+  } else if (mat == 21) {    // painted entry door: panel grooves
+    vec3 edgeDist = (vec3(0.5) - abs(vLocal)) * vScale;
+    float groove = smoothstep(0.03, 0.0, abs(edgeDist.z - 0.14));
+    base *= 1.0 - groove * 0.22;
+    base *= 0.96 + noise(lp.zy * 14.0) * 0.07;
+    rough = 0.5;
   }
   // Rounded-edge look for box pieces: bend the normal toward the edge
   // and darken the arris, so pieces catch a highlight like bevelled
   // geometry instead of razor-sharp CG boxes. Cheap, no geometry change.
-  if (mat == 1 || mat == 3 || mat == 11 || mat == 12 || mat == 14 || mat == 0) {
+  if (mat == 1 || mat == 3 || mat == 11 || mat == 12 || mat == 14 || mat == 0 || mat == 16 || mat == 17 || mat == 21) {
     vec3 a = abs(vLocal) * 2.0;
     float hi = max(a.x, max(a.y, a.z));
     float lo = min(a.x, min(a.y, a.z));
@@ -214,7 +254,7 @@ const DEPTH_FS = `#version 300 es
 precision highp float; in float vMat; out vec4 outColor;
 void main() {
   int mat = int(vMat + 0.5);
-  if (mat == 4 || mat == 7) discard;   // glass + water cast no shadow
+  if (mat == 4 || mat == 7 || mat == 20) discard;   // glass + water cast no shadow
   outColor = vec4(gl_FragCoord.z, 0.0, 0.0, 1.0);
 }`;
 const SKY_VS = `#version 300 es
@@ -567,10 +607,14 @@ function audioTick(header) {
 window.addEventListener('pointerdown', ensureAudio);
 window.addEventListener('keydown', ensureAudio);
 
+// Instance regions must match emit_instance in main.blood:
+// box 1536, sphere 512, cylinder 512, cone 256, plane 128, ring 128.
+const REGION_BASE = [0, 1536, 2048, 2560, 2816, 2944];
+
 // ---------------------------------------------------------------- input/UI
 const $ = (id) => document.getElementById(id);
 const aim = { az: 0, el: 13, power: 30 };
-let fireQueued = 0, restartQueued = 0;
+let fireQueued = 0, restartQueued = 0, levelQueued = 0, currentLevel = 1;
 function syncSliders() {
   $('az').value = aim.az; $('el').value = aim.el; $('power').value = aim.power;
   $('az-out').textContent = `${aim.az.toFixed(0)}°`;
@@ -582,6 +626,9 @@ for (const key of ['az', 'el', 'power']) {
 }
 $('fire-btn').addEventListener('click', () => { fireQueued = 1; });
 $('again-btn').addEventListener('click', () => { restartQueued = 1; $('banner').classList.remove('show'); });
+$('next-btn').addEventListener('click', () => { levelQueued = currentLevel === 1 ? 2 : 1; $('banner').classList.remove('show'); });
+$('level1-btn').addEventListener('click', () => { levelQueued = 1; $('banner').classList.remove('show'); });
+$('level2-btn').addEventListener('click', () => { levelQueued = 2; $('banner').classList.remove('show'); });
 let dragging = null;
 canvas.addEventListener('pointerdown', (e) => { dragging = { x: e.clientX, y: e.clientY, az: aim.az, el: aim.el }; canvas.setPointerCapture(e.pointerId); });
 canvas.addEventListener('pointermove', (e) => {
@@ -599,6 +646,8 @@ canvas.addEventListener('wheel', (e) => {
 window.addEventListener('keydown', (e) => {
   if (e.code === 'Space' || e.code === 'Enter') { fireQueued = 1; e.preventDefault(); }
   if (e.code === 'KeyR') restartQueued = 1;
+  if (e.code === 'Digit1') levelQueued = 1;
+  if (e.code === 'Digit2') levelQueued = 2;
   if (e.code === 'KeyM') {
     audio.muted = !audio.muted;
     if (audio.master) audio.master.gain.value = audio.muted ? 0 : 0.9;
@@ -635,8 +684,8 @@ async function start() {
     const dt = Math.min((now - last) / 1000, 0.05); last = now;
     if (dt > 0) fpsEma = fpsEma * 0.95 + (1 / dt) * 0.05;
     resize();
-    e.cb_tick(statePtr, packetPtr, dt, fireQueued, restartQueued, aim.az, aim.el, aim.power);
-    fireQueued = 0; restartQueued = 0;
+    e.cb_tick(statePtr, packetPtr, dt, fireQueued, restartQueued, aim.az, aim.el, aim.power, levelQueued);
+    fireQueued = 0; restartQueued = 0; levelQueued = 0;
     const mem = e.memory.buffer;
     const header = new Float32Array(mem, packetPtr, 32);
     const instances = new Float32Array(mem, packetPtr + 128, 3072 * 16);
@@ -671,7 +720,7 @@ async function start() {
       if (counts[kind] <= 0) continue;
       gl.bindVertexArray(meshes[kind].vao);
       gl.bindBuffer(gl.ARRAY_BUFFER, instanceBuffer);
-      const base = kind * 512 * 16 * 4, stride = 16 * 4;
+      const base = REGION_BASE[kind] * 16 * 4, stride = 16 * 4;
       for (const [loc, size, off] of [[2, 3, 0], [3, 3, 12], [4, 4, 24], [6, 1, 60]]) {
         gl.enableVertexAttribArray(loc);
         gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride, base + off);
@@ -696,7 +745,7 @@ async function start() {
       if (counts[kind] <= 0) continue;
       gl.bindVertexArray(meshes[kind].vao);
       gl.bindBuffer(gl.ARRAY_BUFFER, instanceBuffer);
-      const base = kind * 512 * 16 * 4, stride = 16 * 4;
+      const base = REGION_BASE[kind] * 16 * 4, stride = 16 * 4;
       const attribs = [[2, 3, 0], [3, 3, 12], [4, 4, 24], [5, 4, 40], [6, 1, 60]];
       for (const [loc, size, off] of attribs) {
         gl.enableVertexAttribArray(loc);
@@ -745,6 +794,12 @@ async function start() {
     }
 
     // HUD
+    currentLevel = header[25] > 1.5 ? 2 : 1;
+    $('subtitle').textContent = currentLevel === 2
+      ? 'Level 2 · two-story stucco house · unlimited shots · destroy 50%'
+      : 'Level 1 · Florida house demolition · unlimited shots · destroy 50%';
+    $('level1-btn').classList.toggle('active', currentLevel === 1);
+    $('level2-btn').classList.toggle('active', currentLevel === 2);
     $('shots').textContent = '∞';
     const destroyedPct = header[23] > 0 ? Math.floor(header[24] / header[23] * 100) : 0;
     $('remaining').textContent = destroyedPct + '%';
@@ -752,9 +807,10 @@ async function start() {
     $('fire-btn').disabled = header[8] <= 0 || header[14] > 0;
     if ((header[14] > 0 || header[15] > 0) && !bannerShown) {
       bannerShown = true;
-      $('banner-title').textContent = header[14] > 0 ? 'Demolished! 🎉' : 'Out of shots';
+      $('banner-title').textContent = header[14] > 0 ? `Level ${currentLevel} demolished! 🎉` : 'Out of shots';
+      $('next-btn').textContent = currentLevel === 1 ? 'Next level →' : 'Back to Level 1';
       $('banner-text').textContent = header[14] > 0
-        ? `${destroyedPct}% of the house destroyed with ${Math.floor(header[8])} shots to spare · score ${Math.floor(header[9])}`
+        ? `${destroyedPct}% of the house destroyed · score ${Math.floor(header[9])}`
         : `${destroyedPct}% destroyed (need 50%) · score ${Math.floor(header[9])}`;
       $('banner').classList.add('show');
     }

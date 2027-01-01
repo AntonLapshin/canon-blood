@@ -40,8 +40,13 @@ Unlimited cannonballs; destroy 50% of the house to win. Aim with
 the sliders or by dragging, scroll for power, FIRE / Space, R restart,
 M mute.
 
-Levels/progression (PLAN.md M3+) are paused while the house
-destruction sandbox is refined.
+Two levels: Level 1 is the original Florida house; Level 2 is a
+two-story stucco house with a garage wing, coral entry door, louvered
+shutters and gray tile hip roofs (727 bodies). Switch with the
+Level 1 / Level 2 buttons or keys 1/2; the win banner offers the
+next level; R restarts the current level. Both houses use
+load-armed, material-typed welds (see DESTRUCTION-PLAN.md), a swept
+cannonball, and hardness-based local weld cutting on hard impacts.
 
 ## Build & run
 

@@ -49,6 +49,12 @@
   #banner p { opacity: .85; margin-bottom: 20px; }
   #banner button { font: inherit; font-weight: 800; font-size: 17px; padding: 12px 30px; border-radius: 999px; border: 0;
                    background: linear-gradient(180deg,#ffb340,#f08a1d); color: #3a2408; cursor: pointer; }
+  #levels { position: fixed; left: 20px; top: 92px; z-index: 5; display: flex; gap: 8px; }
+  #levels button { pointer-events: auto; font: inherit; font-weight: 800; font-size: 13px;
+                   padding: 8px 16px; border-radius: 999px; border: 1px solid rgba(255,255,255,.3);
+                   background: rgba(20,28,44,.42); color: #fff7e8; cursor: pointer; backdrop-filter: blur(10px); }
+  #levels button.active { background: linear-gradient(180deg,#ffb340,#f08a1d); color: #3a2408; }
+  #banner .card button + button { margin-left: 10px; }
   #hint { position: fixed; left: 42px; bottom: 112px; z-index: 5; font-size: 12px; color: rgba(255,247,232,.85);
           text-shadow: 0 1px 8px rgba(0,0,0,.55); pointer-events: none; }
   #fps { position: fixed; right: 20px; bottom: 166px; z-index: 5; font-size: 11.5px; color: rgba(255,247,232,.8);
@@ -66,14 +72,15 @@
 
 <div class="hud" id="title">
   <h1>CANON BLOOD</h1>
-  <p>Florida house demolition · unlimited shots · destroy 50%</p>
+  <p id="subtitle">Level 1 · Florida house demolition · unlimited shots · destroy 50%</p>
 </div>
 <div class="hud" id="stats">
   <div class="stat"><b id="shots">∞</b><span>Shots</span></div>
   <div class="stat"><b id="remaining">25</b><span>Destroyed</span></div>
   <div class="stat"><b id="score">0</b><span>Score</span></div>
 </div>
-<div id="hint">Drag to aim · scroll = power · <b>Space</b> fire · <b>R</b> restart · <b>M</b> mute</div>
+<div id="levels"><button id="level1-btn" class="active">Level 1</button><button id="level2-btn">Level 2</button></div>
+<div id="hint">Drag to aim · scroll = power · <b>Space</b> fire · <b>R</b> restart · <b>1/2</b> level · <b>M</b> mute</div>
 <div id="fps"></div>
 
 <section id="controls">
@@ -91,7 +98,7 @@
 <div id="banner"><div class="card">
   <h2 id="banner-title">Victory!</h2>
   <p id="banner-text"></p>
-  <button id="again-btn">Play again</button>
+  <button id="again-btn">Play again</button><button id="next-btn">Next level →</button>
 </div></div>
 
 <script type="module" src="host.js"></script>
