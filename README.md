@@ -4,7 +4,9 @@ A from-scratch successor to [Canon](https://github.com/AntonLapshin/canon),
 written in [Blood](https://blood-lang.org) (Anomaly, the OpenCode creators)
 and compiled to WebAssembly: hand-written rigid-body physics, instanced
 rendering, heavy particles, and a career mode with cannon upgrades,
-purchasable cannonballs, and 40 levels. See [PLAN.md](PLAN.md).
+purchasable cannonballs, and 40 levels. See [PLAN.md](PLAN.md);
+[DESTRUCTION-PLAN.md](DESTRUCTION-PLAN.md) covers the destruction-fidelity
+work borrowed from Patch's destruction demo.
 
 ![Canon Blood M0](docs/screenshot.jpg)
 
@@ -12,22 +14,31 @@ purchasable cannonballs, and 40 levels. See [PLAN.md](PLAN.md).
 
 The Blood core (`main.blood`) owns simulation, physics, particles,
 camera and render-data generation, compiled to a zero-import Wasm module
-(~81 KB, ~27 KB gzipped). The current level is a destructible Florida
+(~94 KB, ~31 KB gzipped). The current level is a destructible Florida
 CBS house: **504 individual rigid bodies** — concrete-block walls with
 stucco paint, concrete-tile gable roof on wood trusses, stud/drywall
 interior partition, doors, windows, garage door, porch, furniture,
-water heater, propane tank — held together by **1,895 breakable mortar
-bonds that fatigue under sustained load** that snap under real damage with dust bursts. Physics: OBB
+water heater, propane tank — held together by **1,895 load-armed welds**:
+at reset the house settles under eased-on gravity with unbreakable welds,
+each weld's standing load is measured, and it is armed at floor +
+margin × load, so load-bearing joints are strong and lightly loaded ones
+weak and collapse propagates along load paths. Mortar/nail/putty welds
+are brittle; timber joinery and steel rivets yield, bend permanently,
+then snap; all fatigue under sustained load. Physics: OBB
 bodies, SAT collision with multi-point manifolds, sequential impulses
 with Coulomb friction and material restitution, sleeping bodies that
 wake on impact and chain-propagate, uniform-grid broadphase, adaptive
 substeps. The host (`host/`) is a thin hand-written WebGL2 shell:
-instanced draws from a frame packet, 2048px PCF shadow mapping,
-procedural material shaders (stucco block seams, barrel roof tiles,
-concrete joints, wood grain, glass fresnel, animated water, palm
-fronds), ACES tonemapping, shockwave/splash rings, 16,384 particles.
+instanced draws from a frame packet, 1536px PCF shadow mapping,
+procedural material shaders mapped in each piece's own local frame
+(stucco mortar edges, barrel roof tiles, wood grain, glass fresnel,
+animated water, palm fronds), rounded-edge shading, hemisphere
+lighting, ACES tonemapping with a warm grade and vignette,
+shockwave/splash rings, 16,384 particles, and synthesized WebAudio
+impacts (no audio assets; M mutes).
 Unlimited cannonballs; destroy 50% of the house to win. Aim with
-the sliders or by dragging, scroll for power, FIRE / Space, R restart.
+the sliders or by dragging, scroll for power, FIRE / Space, R restart,
+M mute.
 
 Levels/progression (PLAN.md M3+) are paused while the house
 destruction sandbox is refined.

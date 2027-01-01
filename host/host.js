@@ -19,6 +19,8 @@ uniform mat4 uVP;
 uniform mat4 uLightVP;
 uniform float uTime;
 out vec3 vNormal; out vec3 vWorld; out vec4 vColor; out vec3 vLocal;
+out vec3 vLocalM; out vec3 vScale; out vec4 vQuat; out vec3 vLocalNormal;
+out vec2 vClip;
 out float vMat; out vec4 vShadowPos;
 vec3 qrot(vec4 q, vec3 v) { return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
 void main() {
@@ -32,15 +34,23 @@ void main() {
   }
   vWorld = world;
   vLocal = aPos;
+  vLocalM = local;            // position in the piece's own frame, metres
+  vScale = iScale;
+  vQuat = iQuat;
+  vLocalNormal = aNormal;
   vMat = iMat;
   vNormal = normalize(qrot(iQuat, aNormal / max(iScale, vec3(0.001))));
   vColor = iColor;
   vShadowPos = uLightVP * vec4(world, 1.0);
-  gl_Position = uVP * vec4(world, 1.0);
+  vec4 clip = uVP * vec4(world, 1.0);
+  vClip = clip.xy / max(clip.w, 0.001);
+  gl_Position = clip;
 }`;
 const MESH_FS = `#version 300 es
 precision highp float;
 in vec3 vNormal; in vec3 vWorld; in vec4 vColor; in vec3 vLocal;
+in vec3 vLocalM; in vec3 vScale; in vec4 vQuat; in vec3 vLocalNormal;
+in vec2 vClip;
 in float vMat; in vec4 vShadowPos;
 uniform vec3 uCam; uniform float uTime;
 uniform sampler2D uShadowMap;
@@ -64,6 +74,7 @@ float shadowFactor() {
   }
   return sum / 9.0;
 }
+vec3 qrot(vec4 q, vec3 v) { return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
 vec3 aces(vec3 x) {
   return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
 }
@@ -74,17 +85,18 @@ void main() {
   float metalness = 0.0;
   vec3 n = normalize(vNormal);
   int mat = int(vMat + 0.5);
-  if (mat == 1) {            // wood: grain stripes + plank seams
-    float grain = sin((vLocal.x + vLocal.z) * 28.0 + noise(vWorld.xz * 3.0) * 4.0) * 0.5 + 0.5;
+  vec3 lp = vLocalM;         // local position in metres
+  if (mat == 1) {            // wood: grain in the piece's own frame
+    float grain = sin((lp.x + lp.z) * 24.0 + noise(lp.xy * 3.0 + lp.z) * 4.0) * 0.5 + 0.5;
     base *= 0.88 + grain * 0.20;
-    base *= 0.92 + noise(vWorld.xy * 6.0 + vWorld.z) * 0.16;
+    base *= 0.92 + noise(lp.xy * 6.0 + lp.z) * 0.16;
   } else if (mat == 2) {     // stone: cellular noise + speckle
-    float c = noise(vWorld.xz * 2.4 + vWorld.y * 1.7);
+    float c = noise(lp.xz * 2.4 + lp.y * 1.7);
     base *= 0.78 + c * 0.42;
-    base *= 0.94 + hash(floor(vWorld.xz * 14.0) + floor(vWorld.yy * 14.0)) * 0.12;
+    base *= 0.94 + hash(floor(lp.xz * 14.0) + floor(lp.yy * 14.0)) * 0.12;
   } else if (mat == 3) {     // metal
     rough = 0.32; metalness = 0.85;
-    base *= 0.92 + noise(vWorld.xy * 9.0) * 0.16;
+    base *= 0.92 + noise(lp.xy * 9.0 + lp.z) * 0.16;
   } else if (mat == 4) {     // glass: fresnel sheen
     rough = 0.08;
     vec3 view0 = normalize(uCam - vWorld);
@@ -117,18 +129,18 @@ void main() {
     float stripe = smoothstep(0.05, 0.02, abs(vLocal.y));
     base = mix(base, vec3(0.16, 0.15, 0.16), band * 0.85);
     base = mix(base, vec3(0.98, 0.80, 0.25), stripe * 0.9);
-    base *= 0.9 + noise(vWorld.xy * 8.0) * 0.2;
+    base *= 0.9 + noise(lp.xy * 8.0 + lp.z) * 0.2;
   } else if (mat == 10) {    // gold
     rough = 0.22; metalness = 0.9;
-  } else if (mat == 11) {    // stucco over concrete block: seams + speckle
-    float seamY = smoothstep(0.035, 0.0, abs(fract(vWorld.y / 0.42) - 0.5) * 0.42 - 0.175);
-    float seamX = smoothstep(0.03, 0.0, abs(fract((vWorld.x + vWorld.z + floor(vWorld.y / 0.42) * 0.5)) - 0.5) - 0.46);
-    base *= 1.0 - max(seamY, seamX) * 0.16;
-    base *= 0.94 + noise(vWorld.xy * 22.0 + vWorld.z * 17.0) * 0.11;
-  } else if (mat == 12) {    // concrete roof tile: barrel-tile ridges
-    float ridge = sin(vLocal.z * 44.0) * 0.5 + 0.5;
+  } else if (mat == 11) {    // stucco block: mortar edges + speckle, local frame
+    vec3 edgeDist = (vec3(0.5) - abs(vLocal)) * vScale;
+    float seam = smoothstep(0.045, 0.0, min(edgeDist.x, min(edgeDist.y, edgeDist.z)));
+    base *= 1.0 - seam * 0.20;
+    base *= 0.94 + noise(lp.xy * 22.0 + lp.z * 17.0) * 0.11;
+  } else if (mat == 12) {    // concrete roof tile: barrel ridges, local frame
+    float ridge = sin(lp.z * 30.0) * 0.5 + 0.5;
     base *= 0.78 + ridge * 0.34;
-    base *= 0.92 + noise(vWorld.xz * 9.0) * 0.16;
+    base *= 0.92 + noise(lp.xz * 9.0) * 0.16;
     rough = 0.7;
   } else if (mat == 13) {    // concrete slab/driveway: joints + stains
     float joint = smoothstep(0.04, 0.0, abs(fract(vWorld.x / 2.4) - 0.5) * 2.4 - 1.14);
@@ -136,11 +148,26 @@ void main() {
     base *= 1.0 - max(joint, joint2) * 0.22;
     base *= 0.90 + noise(vWorld.xz * 3.0) * 0.18;
   } else if (mat == 14) {    // fabric
-    base *= 0.92 + noise(vWorld.xy * 30.0 + vWorld.z * 24.0) * 0.14;
+    base *= 0.92 + noise(lp.xy * 30.0 + lp.z * 24.0) * 0.14;
     rough = 0.95;
   } else if (mat == 15) {    // palm fronds
-    float rib = sin((vLocal.x + vLocal.y) * 30.0) * 0.5 + 0.5;
+    float rib = sin((lp.x + lp.y) * 18.0) * 0.5 + 0.5;
     base *= 0.78 + rib * 0.4;
+  }
+  // Rounded-edge look for box pieces: bend the normal toward the edge
+  // and darken the arris, so pieces catch a highlight like bevelled
+  // geometry instead of razor-sharp CG boxes. Cheap, no geometry change.
+  if (mat == 1 || mat == 3 || mat == 11 || mat == 12 || mat == 14 || mat == 0) {
+    vec3 a = abs(vLocal) * 2.0;
+    float hi = max(a.x, max(a.y, a.z));
+    float lo = min(a.x, min(a.y, a.z));
+    float mid = a.x + a.y + a.z - hi - lo;
+    float edge = smoothstep(0.84, 1.0, mid) * step(max(vScale.x, max(vScale.y, vScale.z)), 4.0);
+    if (edge > 0.001) {
+      vec3 localN = normalize(vLocalNormal + sign(vLocal) * edge * 0.45 * (1.0 - abs(vLocalNormal)));
+      n = normalize(qrot(vQuat, localN / max(vScale, vec3(0.001))));
+      base *= 1.0 - edge * 0.10;
+    }
   }
   vec3 sun = normalize(vec3(-0.45, 0.85, 0.35));
   float diff = max(dot(n, sun), 0.0);
@@ -149,12 +176,12 @@ void main() {
   float specPow = mix(90.0, 10.0, rough);
   float spec = pow(max(dot(n, hv), 0.0), specPow) * mix(0.06, 0.85, 1.0 - rough);
   vec3 specCol = mix(vec3(1.0), base, metalness);
-  float hemi = 0.34 + 0.30 * (n.y * 0.5 + 0.5);
+  // Hemisphere light: cool sky from above, warm ground bounce below.
+  // (Per-piece colour variation is baked in Blood by body index now.)
+  vec3 hemiCol = mix(vec3(0.40, 0.33, 0.23), vec3(0.46, 0.59, 0.80), n.y * 0.5 + 0.5);
   float shadow = (mat == 7) ? 1.0 : shadowFactor();
-  // subtle per-piece colour variation (tiles/blocks not uniform)
-  float pieceVar = 0.94 + hash(floor(vWorld.xz * 1.4) + floor(vWorld.yy * 1.4)) * 0.12;
-  base *= pieceVar;
-  vec3 col = base * (hemi + diff * 1.05 * shadow) + specCol * spec * shadow;
+  vec3 col = base * (hemiCol * 0.92 + vec3(1.06, 0.96, 0.82) * diff * 1.05 * shadow)
+           + specCol * spec * shadow;
   // fake ambient occlusion near the ground / slab
   col *= 0.82 + 0.18 * smoothstep(0.0, 1.6, vWorld.y);
   // Warm bounce from below (sand/grass) + cool sky ambient
@@ -162,7 +189,12 @@ void main() {
   float dist = length(uCam - vWorld);
   float fog = smoothstep(60.0, 190.0, dist);
   col = mix(col, vec3(0.62, 0.76, 0.90), fog * 0.8);
-  outColor = vec4(aces(col * 1.12), alpha);
+  col = aces(col * 1.12);
+  // Warm grade + slight saturation + vignette (in-shader, no post pass)
+  col *= vec3(1.03, 1.0, 0.96);
+  col = mix(vec3(dot(col, vec3(0.3333))), col, 1.06);
+  col *= 1.0 - 0.20 * smoothstep(0.55, 1.30, length(vClip * vec2(0.85, 1.0)));
+  outColor = vec4(col, alpha);
 }`;
 const DEPTH_VS = `#version 300 es
 layout(location=0) in vec3 aPos;
@@ -203,6 +235,8 @@ void main() {
   vec2 sunPos = vec2(0.72, 0.78);
   float d = length((vUv - sunPos) * vec2(1.6, 1.0));
   col += vec3(1.0, 0.85, 0.55) * (smoothstep(0.16, 0.0, d) * 0.55 + smoothstep(0.045, 0.0, d) * 0.9);
+  col *= vec3(1.03, 1.0, 0.96);
+  col *= 1.0 - 0.20 * smoothstep(0.55, 1.30, length((vUv * 2.0 - 1.0) * vec2(0.85, 1.0)));
   outColor = vec4(col, 1.0);
 }`;
 const POINTS_VS = `#version 300 es
@@ -433,6 +467,106 @@ function multiply(a, b) {
   return o;
 }
 
+// ---------------------------------------------------------------- audio
+// Synthesized WebAudio, no assets: layered noise cracks/thuds driven by
+// packet deltas (shots fired, destroyed-count jumps, shake jumps, win).
+// Inits on first user gesture (autoplay policy); M toggles mute.
+const audio = { ctx: null, master: null, noise: null, voices: 0, muted: false,
+                lastImpact: 0, prev: null };
+function ensureAudio() {
+  if (audio.ctx) { if (audio.ctx.state === 'suspended') audio.ctx.resume(); return; }
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -18; comp.ratio.value = 8;
+    comp.connect(ctx.destination);
+    audio.master = ctx.createGain();
+    audio.master.gain.value = audio.muted ? 0 : 0.9;
+    audio.master.connect(comp);
+    const len = ctx.sampleRate;
+    audio.noise = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = audio.noise.getChannelData(0);
+    for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+    audio.ctx = ctx;
+  } catch (err) { /* audio is optional */ }
+}
+function noiseBurst(dur, freq, q, gain, type = 'bandpass', sweepTo = 0) {
+  if (!audio.ctx || audio.voices >= 14) return;
+  const ctx = audio.ctx, t = ctx.currentTime;
+  const src = ctx.createBufferSource();
+  src.buffer = audio.noise;
+  src.playbackRate.value = 0.8 + Math.random() * 0.5;
+  const filter = ctx.createBiquadFilter();
+  filter.type = type; filter.frequency.value = freq; filter.Q.value = q;
+  if (sweepTo > 0) filter.frequency.exponentialRampToValueAtTime(sweepTo, t + dur);
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(gain, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  src.connect(filter).connect(g).connect(audio.master);
+  audio.voices++;
+  src.onended = () => { audio.voices--; };
+  src.start(t, Math.random() * 0.5, dur + 0.05);
+}
+function thump(intensity) {
+  if (!audio.ctx || audio.voices >= 14) return;
+  const ctx = audio.ctx, t = ctx.currentTime;
+  const osc = ctx.createOscillator();
+  osc.type = 'sine';
+  osc.frequency.setValueAtTime(95, t);
+  osc.frequency.exponentialRampToValueAtTime(38, t + 0.28);
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(Math.min(0.9, intensity), t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + 0.32);
+  osc.connect(g).connect(audio.master);
+  audio.voices++;
+  osc.onended = () => { audio.voices--; };
+  osc.start(t); osc.stop(t + 0.35);
+  noiseBurst(0.22, 240, 0.7, Math.min(0.5, intensity * 0.6), 'lowpass', 70);
+}
+function fireSound() {
+  noiseBurst(0.5, 900, 0.6, 0.85, 'lowpass', 90);
+  thump(0.85);
+}
+function breakSound(count) {
+  const now = performance.now();
+  if (now - audio.lastImpact < 50) return;   // throttle crackle
+  audio.lastImpact = now;
+  const gain = Math.min(0.55, 0.16 + Math.log2(count + 1) * 0.11);
+  noiseBurst(0.16 + Math.min(0.25, count * 0.012), 650 + Math.random() * 1100, 1.1, gain);
+  if (count >= 4) thump(Math.min(0.65, 0.25 + count * 0.03));
+}
+function winSound() {
+  if (!audio.ctx) return;
+  const ctx = audio.ctx;
+  [523.25, 659.25, 783.99].forEach((freq, i) => {
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle'; osc.frequency.value = freq;
+    const g = ctx.createGain();
+    const t = ctx.currentTime + i * 0.14;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.28, t + 0.03);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.55);
+    osc.connect(g).connect(audio.master);
+    osc.start(t); osc.stop(t + 0.6);
+  });
+}
+function audioTick(header) {
+  const cur = { shots: header[8], destroyed: header[24], shake: header[16], won: header[14] };
+  const prev = audio.prev;
+  audio.prev = cur;
+  if (!prev || !audio.ctx) return;
+  if (cur.destroyed < prev.destroyed) return;          // restart
+  if (cur.shots < prev.shots) fireSound();
+  const broke = cur.destroyed - prev.destroyed;
+  if (broke > 0) breakSound(broke);
+  const shakeJump = cur.shake - prev.shake;
+  if (shakeJump > 0.30) { thump(0.95); noiseBurst(0.7, 500, 0.5, 0.8, 'lowpass', 60); }
+  else if (shakeJump > 0.13) thump(0.5);
+  if (cur.won > 0 && prev.won <= 0) winSound();
+}
+window.addEventListener('pointerdown', ensureAudio);
+window.addEventListener('keydown', ensureAudio);
+
 // ---------------------------------------------------------------- input/UI
 const $ = (id) => document.getElementById(id);
 const aim = { az: 0, el: 13, power: 30 };
@@ -465,6 +599,10 @@ canvas.addEventListener('wheel', (e) => {
 window.addEventListener('keydown', (e) => {
   if (e.code === 'Space' || e.code === 'Enter') { fireQueued = 1; e.preventDefault(); }
   if (e.code === 'KeyR') restartQueued = 1;
+  if (e.code === 'KeyM') {
+    audio.muted = !audio.muted;
+    if (audio.master) audio.master.gain.value = audio.muted ? 0 : 0.9;
+  }
   if (e.code === 'ArrowLeft') aim.az = Math.max(-30, aim.az - 1);
   if (e.code === 'ArrowRight') aim.az = Math.min(30, aim.az + 1);
   if (e.code === 'ArrowUp') aim.el = Math.min(55, aim.el + 1);
@@ -504,6 +642,7 @@ async function start() {
     const instances = new Float32Array(mem, packetPtr + 128, 3072 * 16);
     const particles = new Float32Array(mem, packetPtr + 128 + 49152 * 4, 16384 * 8);
     const lane = new Float32Array(mem, packetPtr + 128 + 49152 * 4 + 131072 * 4, 160 * 3);
+    audioTick(header);
     const cam = [header[0], header[1], header[2]];
     const target = [header[3], header[4], header[5]];
     const aspect = canvas.width / Math.max(canvas.height, 1);

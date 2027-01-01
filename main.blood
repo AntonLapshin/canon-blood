@@ -41,6 +41,19 @@ pub const SEA_Y: f32 = -2.72
 pub const BALL_R: f32 = 0.42
 pub const BALL_MASS: f32 = 13.0
 
+// Bonds (welds between near-neighbour bodies). Record stride 12:
+// [a, b, offset_xyz, fatigue, active, weld_kind, break_err, yield_err,
+//  standing_load, yielded]. Thresholds are armed from measured standing
+// load at reset (see arm_bonds / DESTRUCTION-PLAN.md).
+pub const MAX_BONDS: u64 = 4096
+pub const BOND_STRIDE: u64 = 12
+pub const WELD_MORTAR: f32 = 0.0
+pub const WELD_NAIL: f32 = 1.0
+pub const WELD_PUTTY: f32 = 2.0
+pub const WELD_JOINERY: f32 = 3.0
+pub const WELD_RIVET: f32 = 4.0
+pub const WELD_FOOTING: f32 = 5.0
+
 // Body kinds
 pub const KIND_WOOD: f32 = 0.0
 pub const KIND_GLASS: f32 = 1.0
@@ -84,7 +97,9 @@ pub const MAT_PALM: f32 = 15.0
 // ------------------------------------------------------------------
 
 // header: [t, az, el, power, shots, score, remaining, recoil, shake,
-//          rng_bits, cam_az, slowmo, won, lost, muzzle_flash, reserved]
+//          rng_bits, cam_az, slowmo, won, lost, muzzle_flash,
+//          particle_cursor, total_bodies, destroyed, npairs, nbonds,
+//          arming, gravity_scale, reserved...]
 // bodies[i*28]: pos3 vel3 quat4 angvel3 kind mass radius alive cleared
 //   fuse flash half_extents3 inv_inertia_local3 sleep_timer restitution
 //   friction sleeping
@@ -99,7 +114,7 @@ pub struct State {
     pub particles: [f32; 196608]
     pub rings: [f32; 48]
     pub axes: [f32; 4608]
-    pub bonds: [f32; 28672]
+    pub bonds: [f32; 49152]
 }
 
 // header: [cam_pos3, cam_target3, fov, time, shots, score, remaining,
@@ -119,7 +134,7 @@ pub struct Packet {
 
 @export("cb_state_size")
 pub fn cb_state_size() -> u32 {
-    985728
+    1067648
 }
 
 @export("cb_packet_size")
@@ -165,6 +180,13 @@ fn rand01(mut s: State) -> f32 {
 
 fn rand_range(mut s: State, lo: f32, hi: f32) -> f32 {
     lo + rand01(mut s) * (hi - lo)
+}
+
+// Deterministic [0,1) hash of a scalar seed (stable per-piece variation,
+// yard scatter). No state, no RNG stream disturbance.
+fn hash01(seed: f32) -> f32 {
+    let v = absf(sinf(seed) * 43758.5453)
+    v - v.to_u64().to_f32()
 }
 
 // Quaternion multiply: q = a * b, layout xyzw.
@@ -233,6 +255,75 @@ fn wake(mut s: State, idx: u64) {
     s.bodies[idx * BODY_STRIDE + 26] = 0.0
 }
 
+// ------------------------------------------------------------------
+// Weld kinds: how a bond between two body kinds behaves. Mortar, nails
+// and putty are brittle (clean break at break_err); timber joinery and
+// steel rivets are plastic (yield at yield_err, creep to a permanent
+// bend, weaker pull, faster fatigue, snap at a larger error).
+// ------------------------------------------------------------------
+
+fn weld_kind_for(ka: f32, kb: f32, min_y: f32) -> f32 {
+    if ka == KIND_GLASS || kb == KIND_GLASS {
+        WELD_PUTTY
+    } else if ka == KIND_BLOCK && kb == KIND_BLOCK {
+        if min_y < 0.85 { WELD_FOOTING } else { WELD_MORTAR }
+    } else if (ka == KIND_BLOCK && kb == KIND_WOOD) || (ka == KIND_WOOD && kb == KIND_BLOCK) {
+        // Timber anchored to masonry (trusses, frames, fascia).
+        WELD_MORTAR
+    } else if ka == KIND_TILE || kb == KIND_TILE || ka == KIND_DRYWALL || kb == KIND_DRYWALL {
+        WELD_NAIL
+    } else if ka == KIND_METAL || kb == KIND_METAL {
+        WELD_RIVET
+    } else if ka == KIND_WOOD && kb == KIND_WOOD {
+        WELD_JOINERY
+    } else if ka == KIND_FABRIC || kb == KIND_FABRIC {
+        WELD_PUTTY
+    } else {
+        WELD_NAIL
+    }
+}
+
+fn weld_is_plastic(kind: f32) -> bool {
+    kind == WELD_JOINERY || kind == WELD_RIVET
+}
+
+// Break-error floor/cap per weld kind. The old uniform threshold was
+// 0.22 for every bond; floors sit below it so lightly loaded joints are
+// weaker than before, caps above it so load-bearing joints are stronger.
+fn weld_floor(kind: f32) -> f32 {
+    if kind == WELD_PUTTY { 0.075 } else if kind == WELD_NAIL { 0.105 } else if kind == WELD_MORTAR { 0.13 } else if kind == WELD_JOINERY { 0.15 } else if kind == WELD_RIVET { 0.15 } else { 0.17 }
+}
+
+fn weld_cap(kind: f32) -> f32 {
+    if kind == WELD_PUTTY { 0.125 } else if kind == WELD_NAIL { 0.19 } else if kind == WELD_MORTAR { 0.25 } else if kind == WELD_JOINERY { 0.34 } else if kind == WELD_RIVET { 0.30 } else { 0.32 }
+}
+
+// How much measured standing load raises the threshold above the floor.
+fn weld_margin(kind: f32) -> f32 {
+    if kind == WELD_PUTTY { 1.0 } else if kind == WELD_NAIL { 1.1 } else if kind == WELD_MORTAR { 1.4 } else { 1.8 }
+}
+
+fn weld_pull_scale(kind: f32, yielded: f32) -> f32 {
+    let base = if kind == WELD_PUTTY { 0.7 } else if kind == WELD_NAIL { 0.9 } else if kind == WELD_JOINERY { 0.9 } else if kind == WELD_FOOTING { 1.1 } else { 1.0 }
+    if yielded > 0.0 { base * 0.35 } else { base }
+}
+
+// Dust when a weld snaps: colour by weld material, count/speed scaled
+// by standing load and stretch at failure (stress-proportional, 0009).
+fn bond_break_dust(mut s: State, kind: f32, load: f32, err: f32, x: f32, y: f32, z: f32) {
+    let count = clampf(3.0 + load * 36.0 + err * 18.0, 3.0, 14.0).to_u64()
+    let speed = clampf(0.9 + err * 2.2, 0.9, 2.4)
+    if kind == WELD_JOINERY {
+        burst(mut s, x, y, z, count, speed, 0.6, 0.22, 0.62, 0.44, 0.26, 0.7)
+    } else if kind == WELD_PUTTY {
+        burst(mut s, x, y, z, count, speed, 0.5, 0.2, 0.82, 0.9, 0.95, 0.6)
+    } else if kind == WELD_RIVET {
+        burst(mut s, x, y, z, count, speed, 0.45, 0.16, 0.95, 0.72, 0.3, 0.8)
+    } else {
+        burst(mut s, x, y, z, count, speed, 0.55, 0.27, 0.78, 0.72, 0.62, 0.55)
+    }
+}
+
 fn spawn_ring(mut s: State, x: f32, y: f32, z: f32, kind: f32) {
     for i in 0..8 {
         let o = i * 6
@@ -249,15 +340,23 @@ fn spawn_ring(mut s: State, x: f32, y: f32, z: f32, kind: f32) {
 }
 
 pub fn reset(mut s: State) {
+    // Armed weld thresholds survive restart: the authored house and
+    // bond creation order are deterministic, so records realign and
+    // the ~0.2 s arming settle only runs on first init.
+    let cache_valid = s.header[22]
+    let cached_nb = s.header[23]
     for i in 0..32 {
         s.header[i] = 0.0
     }
+    s.header[22] = cache_valid
+    s.header[23] = cached_nb
     s.header[1] = 0.0
     s.header[2] = 13.0
     s.header[3] = 30.0
     s.header[4] = 9999.0
     s.header[9] = 123456789.0
     s.header[11] = 1.0
+    s.header[21] = 1.0
     for i in 0..16384 {
         s.bodies[i] = 0.0
     }
@@ -512,16 +611,19 @@ pub fn reset(mut s: State) {
     s.header[6] = n.to_f32()
     s.header[16] = n.to_f32()
     s.header[17] = 0.0
-    // Mortar bonds between near neighbours (breakable constraints).
-    // bonds[i*7]: a b offset_xyz rest_len active
-    for i in 0..28672 {
-        s.bonds[i] = 0.0
+    // Welds between near neighbours (breakable constraints, typed by
+    // the body-kind pair). Thresholds start at the kind floor and are
+    // armed from measured standing load by arm_bonds below.
+    if cache_valid <= 0.0 {
+        for i in 0..49152 {
+            s.bonds[i] = 0.0
+        }
     }
     let nb: u64 = 0
     for i in 0..n {
         let oi = i * BODY_STRIDE
         for j in (i + 1)..n {
-            if nb >= 4096 {
+            if nb >= MAX_BONDS {
                 break
             }
             let oj = j * BODY_STRIDE
@@ -531,7 +633,9 @@ pub fn reset(mut s: State) {
             let d2 = dx * dx + dy * dy + dz * dz
             let reach = (s.bodies[oi + 15] + s.bodies[oj + 15]) * 0.72
             if d2 < reach * reach && d2 > 0.0001 {
-                let bo = nb * 7
+                let bo = nb * BOND_STRIDE
+                let min_y = if s.bodies[oi + 1] < s.bodies[oj + 1] { s.bodies[oi + 1] } else { s.bodies[oj + 1] }
+                let wk = weld_kind_for(s.bodies[oi + 13], s.bodies[oj + 13], min_y)
                 s.bonds[bo + 0] = i.to_f32()
                 s.bonds[bo + 1] = j.to_f32()
                 s.bonds[bo + 2] = dx
@@ -539,11 +643,32 @@ pub fn reset(mut s: State) {
                 s.bonds[bo + 4] = dz
                 s.bonds[bo + 5] = 0.0
                 s.bonds[bo + 6] = 1.0
+                s.bonds[bo + 7] = wk
+                if cache_valid <= 0.0 {
+                    s.bonds[bo + 8] = weld_floor(wk)
+                    s.bonds[bo + 9] = weld_floor(wk)
+                    s.bonds[bo + 10] = 0.0
+                }
+                s.bonds[bo + 11] = 0.0
                 nb += 1
             }
         }
     }
     s.header[19] = nb.to_f32()
+    if cache_valid > 0.0 && nb.to_f32() == cached_nb {
+        // Thresholds already armed and realigned; nothing to settle.
+        s.header[22] = 1.0
+    } else {
+        if cache_valid > 0.0 {
+            // Bond count changed: cached loads no longer align.
+            for bi in 0..nb {
+                s.bonds[bi * BOND_STRIDE + 10] = 0.0
+            }
+        }
+        arm_bonds(mut s)
+        s.header[22] = 1.0
+        s.header[23] = nb.to_f32()
+    }
 }
 
 @export("cb_init")
@@ -1059,6 +1184,9 @@ fn surface_y(x: f32, z: f32) -> f32 {
 }
 
 fn impact_effects(mut s: State, idx: u64, impact: f32, px: f32, py: f32, pz: f32) {
+    if s.header[20] > 0.0 {
+        return
+    }
     let o = idx * BODY_STRIDE
     if impact > 3.4 {
         // Dust proportional to impact stress: slight collisions make
@@ -1125,6 +1253,8 @@ fn cached_axes(mut s: State, idx: u64, mut out: [f32; 9]) {
 }
 
 fn step_physics(mut s: State, dt: f32) {
+    // Gravity scale < 1 only during the reset arming settle (eased on).
+    let grav = GRAVITY * if s.header[21] > 0.0 { s.header[21] } else { 1.0 }
     // Cache body axes once per substep (SAT/manifold/support reuse)
     for i in 0..MAX_BODIES {
         if s.bodies[i * BODY_STRIDE + 16] > 0.0 {
@@ -1149,7 +1279,7 @@ fn step_physics(mut s: State, dt: f32) {
         let o = i * BODY_STRIDE
         if s.bodies[o + 16] > 0.0 {
             s.bodies[o + 19] = clampf(s.bodies[o + 19] - dt * 5.0, 0.0, 1.0)
-            if s.bodies[o + 18] > 0.0 {
+            if s.bodies[o + 18] > 0.0 && s.header[20] <= 0.0 {
                 s.bodies[o + 18] -= dt
                 if s.bodies[o + 18] <= 0.0 {
                     let bx = s.bodies[o + 0]
@@ -1166,7 +1296,7 @@ fn step_physics(mut s: State, dt: f32) {
         let bo = bi * BALL_STRIDE
         if s.balls[bo + 6] > 0.0 {
             s.balls[bo + 7] += dt
-            s.balls[bo + 4] -= GRAVITY * dt
+            s.balls[bo + 4] -= grav * dt
             s.balls[bo + 0] += s.balls[bo + 3] * dt
             s.balls[bo + 1] += s.balls[bo + 4] * dt
             s.balls[bo + 2] += s.balls[bo + 5] * dt
@@ -1200,7 +1330,7 @@ fn step_physics(mut s: State, dt: f32) {
     for i in 0..MAX_BODIES {
         let o = i * BODY_STRIDE
         if s.bodies[o + 16] > 0.0 && s.bodies[o + 27] <= 0.0 {
-            s.bodies[o + 4] -= GRAVITY * dt
+            s.bodies[o + 4] -= grav * dt
             let lin_damp = 1.0 - 0.03 * dt
             let ang_damp = 1.0 - 0.25 * dt
             s.bodies[o + 3] *= lin_damp
@@ -1322,59 +1452,87 @@ fn step_physics(mut s: State, dt: f32) {
         }
     }
     s.header[18] = npairs.to_f32()
-    // Mortar bonds: spring toward initial relative offset; break
-    // when stretched past threshold (with dust). Sleeping partners
-    // anchor awake bodies until the bond breaks.
+    // Welds: spring toward initial relative offset; break when
+    // stretched past the armed threshold (with material dust).
+    // Sleeping partners anchor awake bodies until the weld breaks.
+    // During the arming settle (header[20] > 0) welds are unbreakable
+    // and only record their standing load (max stretch under gravity).
+    let arming = s.header[20] > 0.0
     let nbonds = s.header[19].to_u64()
     for bi in 0..nbonds {
-        let bo = bi * 7
+        let bo = bi * BOND_STRIDE
         if s.bonds[bo + 6] > 0.0 {
             let a = s.bonds[bo + 0].to_u64()
             let b = s.bonds[bo + 1].to_u64()
             let oa = a * BODY_STRIDE
             let ob = b * BODY_STRIDE
             if s.bodies[oa + 16] <= 0.0 || s.bodies[ob + 16] <= 0.0 {
-                s.bonds[bo + 6] = 0.0
+                if !arming {
+                    s.bonds[bo + 6] = 0.0
+                }
                 continue
             }
-            if s.bodies[oa + 27] > 0.0 && s.bodies[ob + 27] > 0.0 {
+            if s.bodies[oa + 27] > 0.0 && s.bodies[ob + 27] > 0.0 && !arming {
                 continue
             }
             let ex = (s.bodies[ob + 0] - s.bodies[oa + 0]) - s.bonds[bo + 2]
             let ey = (s.bodies[ob + 1] - s.bodies[oa + 1]) - s.bonds[bo + 3]
             let ez = (s.bodies[ob + 2] - s.bodies[oa + 2]) - s.bonds[bo + 4]
             let err = sqrtf(ex * ex + ey * ey + ez * ez)
-            // Bond fatigue: sustained load (e.g. roof hanging from
-            // sleeping tiles after walls fall) wakes the anchor and
-            // eventually snaps the bond, so unsupported structure
-            // falls instead of floating forever.
-            if err > 0.06 {
-                s.bonds[bo + 5] += 1.0
+            let wk = s.bonds[bo + 7]
+            let break_err = s.bonds[bo + 8]
+            if arming {
+                if err > s.bonds[bo + 10] {
+                    s.bonds[bo + 10] = err
+                }
             } else {
-                s.bonds[bo + 5] *= 0.92
-            }
-            if s.bonds[bo + 5] > 70.0 {
-                wake(mut s, a)
-                wake(mut s, b)
-                if err > 0.13 {
+                // Weld fatigue: sustained load (e.g. roof hanging from
+                // sleeping tiles after walls fall) wakes the anchor and
+                // eventually snaps the weld, so unsupported structure
+                // falls instead of floating forever. Yielded plastic
+                // welds fatigue ~2x faster.
+                let fatigue_rate = if s.bonds[bo + 11] > 0.0 { 2.2 } else if weld_is_plastic(wk) { 0.8 } else { 1.0 }
+                if err > 0.06 {
+                    s.bonds[bo + 5] += fatigue_rate
+                } else {
+                    s.bonds[bo + 5] *= 0.92
+                }
+                if s.bonds[bo + 5] > 70.0 {
+                    wake(mut s, a)
+                    wake(mut s, b)
+                    if err > break_err * 0.62 {
+                        s.bonds[bo + 6] = 0.0
+                        bond_break_dust(mut s, wk, s.bonds[bo + 10], err, (s.bodies[oa + 0] + s.bodies[ob + 0]) * 0.5, (s.bodies[oa + 1] + s.bodies[ob + 1]) * 0.5, (s.bodies[oa + 2] + s.bodies[ob + 2]) * 0.5)
+                        continue
+                    }
+                    s.bonds[bo + 5] = 0.0
+                }
+                if err > break_err {
                     s.bonds[bo + 6] = 0.0
-                    burst(mut s, (s.bodies[oa + 0] + s.bodies[ob + 0]) * 0.5, (s.bodies[oa + 1] + s.bodies[ob + 1]) * 0.5, (s.bodies[oa + 2] + s.bodies[ob + 2]) * 0.5, 4, 1.1, 0.55, 0.27, 0.78, 0.72, 0.62, 0.55)
+                    wake(mut s, a)
+                    wake(mut s, b)
+                    bond_break_dust(mut s, wk, s.bonds[bo + 10], err, (s.bodies[oa + 0] + s.bodies[ob + 0]) * 0.5, (s.bodies[oa + 1] + s.bodies[ob + 1]) * 0.5, (s.bodies[oa + 2] + s.bodies[ob + 2]) * 0.5)
                     continue
                 }
-                s.bonds[bo + 5] = 0.0
+                // Plastic yield: past yield_err the rest offset creeps
+                // toward the current offset — a permanent bend. The
+                // weld keeps holding (weaker pull below) until fatigue
+                // or a larger stretch snaps it.
+                if weld_is_plastic(wk) && err > s.bonds[bo + 9] {
+                    s.bonds[bo + 11] = 1.0
+                    s.bonds[bo + 2] += ex * 0.02
+                    s.bonds[bo + 3] += ey * 0.02
+                    s.bonds[bo + 4] += ez * 0.02
+                }
             }
-            if err > 0.22 {
-                s.bonds[bo + 6] = 0.0
-                wake(mut s, a)
-                wake(mut s, b)
-                burst(mut s, (s.bodies[oa + 0] + s.bodies[ob + 0]) * 0.5, (s.bodies[oa + 1] + s.bodies[ob + 1]) * 0.5, (s.bodies[oa + 2] + s.bodies[ob + 2]) * 0.5, 4, 1.1, 0.55, 0.27, 0.78, 0.72, 0.62, 0.55)
-            } else if err > 0.015 {
-                let inv_a = if s.bodies[oa + 27] > 0.0 { 0.0 } else { 1.0 / s.bodies[oa + 14] }
-                let inv_b = if s.bodies[ob + 27] > 0.0 { 0.0 } else { 1.0 / s.bodies[ob + 14] }
+            if err > 0.015 {
+                let inv_a = if s.bodies[oa + 27] > 0.0 && !arming { 0.0 } else { 1.0 / s.bodies[oa + 14] }
+                let inv_b = if s.bodies[ob + 27] > 0.0 && !arming { 0.0 } else { 1.0 / s.bodies[ob + 14] }
                 let wsum = inv_a + inv_b
                 if wsum > 0.0 {
-                    // Positional pull (fraction per substep) + damping
-                    let pull = 0.08 / wsum
+                    // Positional pull (fraction per substep) + damping,
+                    // scaled by weld kind / yielded state.
+                    let pull = 0.08 * weld_pull_scale(wk, s.bonds[bo + 11]) / wsum
                     s.bodies[oa + 0] += ex * pull * inv_a
                     s.bodies[oa + 1] += ey * pull * inv_a
                     s.bodies[oa + 2] += ez * pull * inv_a
@@ -1541,7 +1699,11 @@ fn step_physics(mut s: State, dt: f32) {
         }
     }
     // Destruction bookkeeping: displaced, toppled or drowned bodies
-    // count as destroyed (score + destruction %).
+    // count as destroyed (score + destruction %). Suppressed during
+    // the arming settle.
+    if s.header[20] > 0.0 {
+        return
+    }
     for i in 0..MAX_BODIES {
         let o = i * BODY_STRIDE
         if s.bodies[o + 16] > 0.0 && s.bodies[o + 31] <= 0.0 {
@@ -1563,6 +1725,101 @@ fn step_physics(mut s: State, dt: f32) {
                 clear_body(mut s, i, points_for(s.bodies[o + 13]))
             }
         }
+    }
+}
+
+// ------------------------------------------------------------------
+// Load arming: settle the authored house under eased-on gravity with
+// unbreakable welds, measure each weld's standing load (max stretch),
+// restore the authored state exactly, then arm every weld at
+// floor + margin * load (clamped to the kind cap). Load-bearing
+// joints end up strong, lightly loaded joints weak, so collapse
+// propagates along load paths. See DESTRUCTION-PLAN.md.
+// ------------------------------------------------------------------
+
+fn arm_bonds(mut s: State) {
+    let nb = s.header[19].to_u64()
+    // Save authored position/quaternion in the head of the particle
+    // buffer (cleared below; step_physics overwrites s.axes, so that
+    // scratch is NOT safe to borrow across the settle).
+    for i in 0..MAX_BODIES {
+        let o = i * BODY_STRIDE
+        let ao = i * 9
+        for k in 0..3 {
+            s.particles[ao + k] = s.bodies[o + k]
+        }
+        for k in 0..4 {
+            s.particles[ao + 3 + k] = s.bodies[o + 6 + k]
+        }
+    }
+    let saved_score = s.header[5]
+    let saved_remaining = s.header[6]
+    let saved_rng = s.header[9]
+    let saved_destroyed = s.header[17]
+    s.header[20] = 1.0
+    for step in 0..56 {
+        // Ease gravity on over the first half of the settle.
+        s.header[21] = clampf((step.to_f32() + 1.0) / 28.0, 0.0, 1.0)
+        for i in 0..MAX_BODIES {
+            if s.bodies[i * BODY_STRIDE + 16] > 0.0 {
+                wake(mut s, i)
+            }
+        }
+        step_physics(mut s, 0.0056)
+    }
+    s.header[20] = 0.0
+    s.header[21] = 1.0
+    // Restore authored state exactly; everything asleep, no particles.
+    for i in 0..MAX_BODIES {
+        let o = i * BODY_STRIDE
+        let ao = i * 9
+        for k in 0..3 {
+            s.bodies[o + k] = s.particles[ao + k]
+        }
+        for k in 0..4 {
+            s.bodies[o + 6 + k] = s.particles[ao + 3 + k]
+        }
+        s.bodies[o + 3] = 0.0
+        s.bodies[o + 4] = 0.0
+        s.bodies[o + 5] = 0.0
+        s.bodies[o + 10] = 0.0
+        s.bodies[o + 11] = 0.0
+        s.bodies[o + 12] = 0.0
+        s.bodies[o + 18] = 0.0
+        s.bodies[o + 19] = 0.0
+        s.bodies[o + 26] = 0.0
+        s.bodies[o + 27] = 1.0
+        s.bodies[o + 31] = 0.0
+    }
+    for i in 0..196608 {
+        s.particles[i] = 0.0
+    }
+    for i in 0..80 {
+        s.balls[i] = 0.0
+    }
+    for i in 0..48 {
+        s.rings[i] = 0.0
+    }
+    s.header[5] = saved_score
+    s.header[6] = saved_remaining
+    s.header[8] = 0.0
+    s.header[9] = saved_rng
+    s.header[12] = 0.0
+    s.header[13] = 0.0
+    s.header[15] = 0.0
+    s.header[17] = saved_destroyed
+    s.header[18] = 0.0
+    // Arm thresholds from measured standing load.
+    for bi in 0..nb {
+        let bo = bi * BOND_STRIDE
+        let wk = s.bonds[bo + 7]
+        let load = s.bonds[bo + 10]
+        let break_err = clampf(weld_floor(wk) + weld_margin(wk) * load, weld_floor(wk), weld_cap(wk))
+        s.bonds[bo + 8] = break_err
+        s.bonds[bo + 9] = if weld_is_plastic(wk) { break_err * 0.55 } else { break_err }
+        s.bonds[bo + 5] = 0.0
+        s.bonds[bo + 6] = 1.0
+        s.bonds[bo + 11] = 0.0
     }
 }
 
@@ -1601,7 +1858,7 @@ fn emit_instance(mut p: Packet, mut counts: [u64; 6], mesh: f32, x: f32, y: f32,
     p.instances[o + 15] = mat
 }
 
-fn body_color(kind: f32, flash: f32, mut out: [f32; 4]) {
+fn body_color(kind: f32, flash: f32, idx: u64, mut out: [f32; 4]) {
     if kind == KIND_WOOD {
         out[0] = 0.66
         out[1] = 0.48
@@ -1650,9 +1907,13 @@ fn body_color(kind: f32, flash: f32, mut out: [f32; 4]) {
         out[2] = 0.74
         out[3] = 1.0
     }
-    out[0] = clampf(out[0] + flash * 0.7, 0.0, 1.6)
-    out[1] = clampf(out[1] + flash * 0.7, 0.0, 1.6)
-    out[2] = clampf(out[2] + flash * 0.7, 0.0, 1.6)
+    // Stable per-piece variation baked from the body index (does not
+    // change as the piece moves, unlike a world-position hash).
+    let var = 0.90 + hash01(idx.to_f32() * 12.9898) * 0.20
+    let warm = 0.97 + hash01(idx.to_f32() * 78.233) * 0.06
+    out[0] = clampf(out[0] * var * warm + flash * 0.7, 0.0, 1.6)
+    out[1] = clampf(out[1] * var + flash * 0.7, 0.0, 1.6)
+    out[2] = clampf(out[2] * var / warm + flash * 0.7, 0.0, 1.6)
 }
 
 fn build_packet(mut s: State, mut p: Packet) {
@@ -1695,6 +1956,44 @@ fn build_packet(mut s: State, mut p: Packet) {
     // Mailbox by the road
     emit_instance(mut p, mut counts, MESH_BOX, -3.9, 0.65, 3.4, 0.12, 1.3, 0.12, 0.0, 0.0, 0.0, 1.0, 0.4, 0.32, 0.22, 1.0, MAT_WOOD)
     emit_instance(mut p, mut counts, MESH_BOX, -3.9, 1.42, 3.4, 0.62, 0.34, 0.34, 0.0, 0.0, 0.0, 1.0, 0.18, 0.20, 0.24, 1.0, MAT_METAL)
+    // Yard life: grass tufts (cones), flowers (spheres), stepping
+    // stones (cylinders) — deliberately not boxes, that instance
+    // region is nearly full (511/512). Deterministic scatter, stable
+    // across frames; tufts sway slightly.
+    for gi in 0..170 {
+        let gx = -14.5 + hash01(gi.to_f32() * 3.71) * 30.0
+        let gz = -10.0 + hash01(gi.to_f32() * 9.13) * 20.0
+        let in_slab = gx > 3.2 && gx < 13.4 && gz > -6.4 && gz < 6.4
+        let in_drive = gx > -3.9 && gx < 3.9 && gz > -5.4 && gz < -1.4
+        let in_road = gx > -6.1 && gx < -2.7
+        let ex = gx / 30.0
+        let ez = gz / 20.5
+        if !in_slab && !in_drive && !in_road && ex * ex + ez * ez < 0.92 {
+            let gh = 0.34 + hash01(gi.to_f32() * 5.37) * 0.3
+            let sway = sinf(t * 1.7 + gi.to_f32() * 1.31) * 0.06
+            let gvar = 0.85 + hash01(gi.to_f32() * 7.77) * 0.35
+            emit_instance(mut p, mut counts, MESH_CONE, gx, 0.22 + gh * 0.5, gz, 0.3, gh, 0.3, 0.0, 0.0, sinf(sway), cosf(sway), 0.20 * gvar, 0.46 * gvar, 0.20 * gvar, 1.0, MAT_LEAF)
+        }
+    }
+    for fi in 0..42 {
+        let fx = -12.0 + hash01(fi.to_f32() * 4.19 + 40.0) * 26.0
+        let fz = -9.0 + hash01(fi.to_f32() * 6.71 + 40.0) * 18.0
+        let in_slab = fx > 3.2 && fx < 13.4 && fz > -6.4 && fz < 6.4
+        let in_drive = fx > -3.9 && fx < 3.9 && fz > -5.4 && fz < -1.4
+        let in_road = fx > -6.1 && fx < -2.7
+        if !in_slab && !in_drive && !in_road {
+            let pick = fi % 3
+            let fr = if pick == 0 { 0.95 } else if pick == 1 { 0.98 } else { 0.96 }
+            let fg = if pick == 0 { 0.45 } else if pick == 1 { 0.78 } else { 0.94 }
+            let fb = if pick == 0 { 0.62 } else if pick == 1 { 0.25 } else { 0.90 }
+            emit_instance(mut p, mut counts, MESH_SPHERE, fx, 0.48, fz, 0.17, 0.17, 0.17, 0.0, 0.0, 0.0, 1.0, fr, fg, fb, 1.0, MAT_PLAIN)
+            emit_instance(mut p, mut counts, MESH_CONE, fx, 0.36, fz, 0.2, 0.34, 0.2, 0.0, 0.0, 0.0, 1.0, 0.22, 0.48, 0.22, 1.0, MAT_LEAF)
+        }
+    }
+    for si in 0..6 {
+        let sx = -2.1 + si.to_f32() * 1.02
+        emit_instance(mut p, mut counts, MESH_CYLINDER, sx, 0.30, 1.8 + sinf(si.to_f32() * 2.1) * 0.14, 0.78, 0.14, 0.62, 0.0, 0.0, 0.0, 1.0, 0.74, 0.71, 0.66, 1.0, MAT_CONCRETE)
+    }
     // Cannon terrace + carriage + barrel (barrel pitches with elevation,
     // yaws with azimuth; recoil slides it back)
     emit_instance(mut p, mut counts, MESH_CYLINDER, CANNON_X, 0.22, 0.0, 4.6, 0.45, 4.6, 0.0, 0.0, 0.0, 1.0, 0.55, 0.54, 0.52, 1.0, MAT_STONE)
@@ -1782,7 +2081,7 @@ fn build_packet(mut s: State, mut p: Packet) {
         let o = i * BODY_STRIDE
         if s.bodies[o + 16] > 0.0 {
             let col: [f32; 4] = [0.0, 0.0, 0.0, 1.0]
-            body_color(s.bodies[o + 13], s.bodies[o + 19], mut col)
+            body_color(s.bodies[o + 13], s.bodies[o + 19], i, mut col)
             let kind = s.bodies[o + 13]
             let mesh = if kind == KIND_BARREL { MESH_CYLINDER } else { MESH_BOX }
             let mat = if kind == KIND_WOOD { MAT_WOOD } else if kind == KIND_GLASS { MAT_GLASS } else if kind == KIND_BLOCK { MAT_STUCCO } else if kind == KIND_TILE { MAT_TILE } else if kind == KIND_DRYWALL { MAT_PLAIN } else if kind == KIND_FABRIC { MAT_FABRIC } else if kind == KIND_METAL { MAT_METAL } else if kind == KIND_BARREL { MAT_BARREL } else { MAT_STONE }
@@ -1956,7 +2255,7 @@ pub fn main() {
 // ------------------------------------------------------------------
 
 test "house resets with bodies and shots" {
-    let s = State { header: [0.0; 32], bodies: [0.0; 16384], balls: [0.0; 80], particles: [0.0; 196608], rings: [0.0; 48], axes: [0.0; 4608], bonds: [0.0; 28672] }
+    let s = State { header: [0.0; 32], bodies: [0.0; 16384], balls: [0.0; 80], particles: [0.0; 196608], rings: [0.0; 48], axes: [0.0; 4608], bonds: [0.0; 49152] }
     reset(mut s)
     assert s.header[6] > 350.0
     assert s.header[6] < 512.0
@@ -1964,7 +2263,7 @@ test "house resets with bodies and shots" {
 }
 
 test "firing consumes a shot and spawns a ball" {
-    let s = State { header: [0.0; 32], bodies: [0.0; 16384], balls: [0.0; 80], particles: [0.0; 196608], rings: [0.0; 48], axes: [0.0; 4608], bonds: [0.0; 28672] }
+    let s = State { header: [0.0; 32], bodies: [0.0; 16384], balls: [0.0; 80], particles: [0.0; 196608], rings: [0.0; 48], axes: [0.0; 4608], bonds: [0.0; 49152] }
     reset(mut s)
     fire(mut s)
     assert s.header[4] == 9998.0
@@ -1972,8 +2271,8 @@ test "firing consumes a shot and spawns a ball" {
 }
 
 test "simulation is deterministic and finite" {
-    let a = State { header: [0.0; 32], bodies: [0.0; 16384], balls: [0.0; 80], particles: [0.0; 196608], rings: [0.0; 48], axes: [0.0; 4608], bonds: [0.0; 28672] }
-    let b = State { header: [0.0; 32], bodies: [0.0; 16384], balls: [0.0; 80], particles: [0.0; 196608], rings: [0.0; 48], axes: [0.0; 4608], bonds: [0.0; 28672] }
+    let a = State { header: [0.0; 32], bodies: [0.0; 16384], balls: [0.0; 80], particles: [0.0; 196608], rings: [0.0; 48], axes: [0.0; 4608], bonds: [0.0; 49152] }
+    let b = State { header: [0.0; 32], bodies: [0.0; 16384], balls: [0.0; 80], particles: [0.0; 196608], rings: [0.0; 48], axes: [0.0; 4608], bonds: [0.0; 49152] }
     let pa = Packet { header: [0.0; 32], instances: [0.0; 49152], particles: [0.0; 131072], lane: [0.0; 480] }
     let pb = Packet { header: [0.0; 32], instances: [0.0; 49152], particles: [0.0; 131072], lane: [0.0; 480] }
     reset(mut a)
@@ -1991,8 +2290,65 @@ test "simulation is deterministic and finite" {
     assert pa.header[13] > 0.0
 }
 
+test "welds are load-armed and authored state restored" {
+    let s = State { header: [0.0; 32], bodies: [0.0; 16384], balls: [0.0; 80], particles: [0.0; 196608], rings: [0.0; 48], axes: [0.0; 4608], bonds: [0.0; 49152] }
+    reset(mut s)
+    assert s.header[20] == 0.0
+    assert s.header[19] > 1500.0
+    let nb = s.header[19].to_u64()
+    let kinds_seen: [f32; 6] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let min_break: f32 = 10.0
+    let max_break: f32 = 0.0
+    let max_load: f32 = 0.0
+    let footing_sum: f32 = 0.0
+    let footing_n: f32 = 0.0
+    let putty_sum: f32 = 0.0
+    let putty_n: f32 = 0.0
+    for bi in 0..nb {
+        let bo = bi * BOND_STRIDE
+        assert s.bonds[bo + 6] == 1.0
+        assert s.bonds[bo + 8] >= 0.075
+        assert s.bonds[bo + 8] <= 0.34
+        assert s.bonds[bo + 9] <= s.bonds[bo + 8]
+        kinds_seen[s.bonds[bo + 7].to_u64()] += 1.0
+        if s.bonds[bo + 8] < min_break { min_break = s.bonds[bo + 8] }
+        if s.bonds[bo + 8] > max_break { max_break = s.bonds[bo + 8] }
+        if s.bonds[bo + 10] > max_load { max_load = s.bonds[bo + 10] }
+        if s.bonds[bo + 7] == WELD_FOOTING { footing_sum += s.bonds[bo + 8]; footing_n += 1.0 }
+        if s.bonds[bo + 7] == WELD_PUTTY { putty_sum += s.bonds[bo + 8]; putty_n += 1.0 }
+    }
+    // Thresholds actually vary by kind/load, footing stronger than putty
+    assert max_break > min_break + 0.05
+    assert max_load > 0.0
+    assert footing_n > 0.0 && putty_n > 0.0
+    assert footing_sum / footing_n > putty_sum / putty_n
+    let distinct: f32 = 0.0
+    for k in 0..6 {
+        if kinds_seen[k] > 0.0 { distinct += 1.0 }
+    }
+    assert distinct >= 4.0
+    // Authored positions restored exactly, everything asleep
+    for i in 0..MAX_BODIES {
+        let o = i * BODY_STRIDE
+        if s.bodies[o + 16] > 0.0 {
+            assert s.bodies[o + 0] == s.bodies[o + 28]
+            assert s.bodies[o + 1] == s.bodies[o + 29]
+            assert s.bodies[o + 2] == s.bodies[o + 30]
+            assert s.bodies[o + 27] == 1.0
+        }
+    }
+    assert s.header[17] == 0.0
+    assert s.header[22] == 1.0
+    let armed_break = s.bonds[100 * BOND_STRIDE + 8]
+    let armed_load = s.bonds[100 * BOND_STRIDE + 10]
+    reset(mut s)
+    assert s.bonds[100 * BOND_STRIDE + 8] == armed_break
+    assert s.bonds[100 * BOND_STRIDE + 10] == armed_load
+    assert s.header[17] == 0.0
+}
+
 test "house settles stable and sleeps" {
-    let s = State { header: [0.0; 32], bodies: [0.0; 16384], balls: [0.0; 80], particles: [0.0; 196608], rings: [0.0; 48], axes: [0.0; 4608], bonds: [0.0; 28672] }
+    let s = State { header: [0.0; 32], bodies: [0.0; 16384], balls: [0.0; 80], particles: [0.0; 196608], rings: [0.0; 48], axes: [0.0; 4608], bonds: [0.0; 49152] }
     let p = Packet { header: [0.0; 32], instances: [0.0; 49152], particles: [0.0; 131072], lane: [0.0; 480] }
     reset(mut s)
     for i in 0..240 {
