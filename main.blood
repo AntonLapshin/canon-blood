@@ -1060,9 +1060,13 @@ fn surface_y(x: f32, z: f32) -> f32 {
 
 fn impact_effects(mut s: State, idx: u64, impact: f32, px: f32, py: f32, pz: f32) {
     let o = idx * BODY_STRIDE
-    if impact > 2.6 {
-        s.bodies[o + 19] = clampf(impact / 9.0, 0.25, 1.0)
-        burst(mut s, px, py, pz, 34, 3.2, 0.8, 0.42, 0.82, 0.76, 0.66, 1.0)
+    if impact > 3.4 {
+        // Dust proportional to impact stress: slight collisions make
+        // a wisp, hard hits make a cloud.
+        let strength = impact - 3.4
+        s.bodies[o + 19] = clampf(impact / 11.0, 0.15, 1.0)
+        let count = clampf(3.0 + strength * 7.0, 3.0, 85.0).to_u64()
+        burst(mut s, px, py, pz, count, clampf(1.1 + strength * 0.45, 1.1, 5.0), clampf(0.4 + strength * 0.06, 0.4, 1.0), clampf(0.15 + strength * 0.035, 0.15, 0.48), 0.72, 0.66, 0.55, 0.7)
     }
     if s.bodies[o + 13] == KIND_GLASS && impact > 4.2 {
         shatter(mut s, idx)
@@ -1229,19 +1233,19 @@ fn step_physics(mut s: State, dt: f32) {
             }
             let speed2 = s.bodies[o + 3] * s.bodies[o + 3] + s.bodies[o + 4] * s.bodies[o + 4] + s.bodies[o + 5] * s.bodies[o + 5]
             let ang2 = wx * wx + wy * wy + wz * wz
-            if speed2 < 0.30 && ang2 < 0.42 {
+            if speed2 < 1.0 && ang2 < 1.2 {
                 // Settle damping: bleed residual jitter (all axes) so
                 // rubble comes to rest instead of crawling forever.
-                s.bodies[o + 3] *= 0.86
-                s.bodies[o + 4] *= 0.90
-                s.bodies[o + 5] *= 0.86
-                s.bodies[o + 10] *= 0.82
-                s.bodies[o + 11] *= 0.82
-                s.bodies[o + 12] *= 0.82
+                s.bodies[o + 3] *= 0.80
+                s.bodies[o + 4] *= 0.99
+                s.bodies[o + 5] *= 0.80
+                s.bodies[o + 10] *= 0.74
+                s.bodies[o + 11] *= 0.74
+                s.bodies[o + 12] *= 0.74
             }
-            if speed2 < 0.055 && ang2 < 0.11 {
+            if speed2 < 0.16 && ang2 < 0.25 {
                 s.bodies[o + 26] += dt
-                if s.bodies[o + 26] > 0.20 {
+                if s.bodies[o + 26] > 0.10 {
                     s.bodies[o + 27] = 1.0
                     s.bodies[o + 3] = 0.0
                     s.bodies[o + 4] = 0.0
@@ -1354,7 +1358,7 @@ fn step_physics(mut s: State, dt: f32) {
                 wake(mut s, b)
                 if err > 0.13 {
                     s.bonds[bo + 6] = 0.0
-                    burst(mut s, (s.bodies[oa + 0] + s.bodies[ob + 0]) * 0.5, (s.bodies[oa + 1] + s.bodies[ob + 1]) * 0.5, (s.bodies[oa + 2] + s.bodies[ob + 2]) * 0.5, 10, 1.6, 0.7, 0.45, 0.86, 0.8, 0.7, 0.7)
+                    burst(mut s, (s.bodies[oa + 0] + s.bodies[ob + 0]) * 0.5, (s.bodies[oa + 1] + s.bodies[ob + 1]) * 0.5, (s.bodies[oa + 2] + s.bodies[ob + 2]) * 0.5, 4, 1.1, 0.55, 0.27, 0.78, 0.72, 0.62, 0.55)
                     continue
                 }
                 s.bonds[bo + 5] = 0.0
@@ -1363,7 +1367,7 @@ fn step_physics(mut s: State, dt: f32) {
                 s.bonds[bo + 6] = 0.0
                 wake(mut s, a)
                 wake(mut s, b)
-                burst(mut s, (s.bodies[oa + 0] + s.bodies[ob + 0]) * 0.5, (s.bodies[oa + 1] + s.bodies[ob + 1]) * 0.5, (s.bodies[oa + 2] + s.bodies[ob + 2]) * 0.5, 10, 1.6, 0.7, 0.45, 0.86, 0.8, 0.7, 0.7)
+                burst(mut s, (s.bodies[oa + 0] + s.bodies[ob + 0]) * 0.5, (s.bodies[oa + 1] + s.bodies[ob + 1]) * 0.5, (s.bodies[oa + 2] + s.bodies[ob + 2]) * 0.5, 4, 1.1, 0.55, 0.27, 0.78, 0.72, 0.62, 0.55)
             } else if err > 0.015 {
                 let inv_a = if s.bodies[oa + 27] > 0.0 { 0.0 } else { 1.0 / s.bodies[oa + 14] }
                 let inv_b = if s.bodies[ob + 27] > 0.0 { 0.0 } else { 1.0 / s.bodies[ob + 14] }
@@ -1499,8 +1503,9 @@ fn step_physics(mut s: State, dt: f32) {
                                         if vn < -7.0 {
                                             s.header[8] = clampf(s.header[8] + clampf(-vn / 90.0, 0.0, 0.22), 0.0, 0.5)
                                         }
-                                        if vn < -3.0 {
-                                            burst(mut s, px, py, pz, 30, 3.8, 0.65, 0.34, 0.9, 0.8, 0.6, 1.2)
+                                        if vn < -6.0 {
+                                            let bcount = clampf((-vn - 6.0) * 4.0, 4.0, 70.0).to_u64()
+                                            burst(mut s, px, py, pz, bcount, clampf(1.6 + (-vn) * 0.14, 1.6, 5.2), 0.6, clampf(0.18 + (-vn) * 0.012, 0.18, 0.42), 0.8, 0.72, 0.58, 0.9)
                                         }
                                         impact_effects(mut s, i, -vn, px, py, pz)
                                     }
@@ -1546,7 +1551,7 @@ fn step_physics(mut s: State, dt: f32) {
             let disp2 = dx * dx + dy * dy + dz * dz
             if disp2 > 2.6 || s.bodies[o + 9] < 0.80 {
                 mark_destroyed(mut s, i)
-                burst(mut s, s.bodies[o + 0], s.bodies[o + 1], s.bodies[o + 2], 12, 1.8, 0.7, 0.5, 0.84, 0.79, 0.7, 0.8)
+                burst(mut s, s.bodies[o + 0], s.bodies[o + 1], s.bodies[o + 2], 6, 1.4, 0.6, 0.34, 0.78, 0.72, 0.62, 0.65)
             }
         }
         if s.bodies[o + 16] > 0.0 {
