@@ -599,6 +599,7 @@ const REGION_BASE = [0, 1536, 2048, 2560, 2816, 2944];
 const $ = (id) => document.getElementById(id);
 const aim = { az: 0, el: 13, power: 30 };
 let fireQueued = 0, restartQueued = 0, levelQueued = 0, currentLevel = 1;
+let scoreLevel = 0, lastScore = -1, lastDestroyed = 0, bestScore = 0, milestonesHit = new Set(), toastTimer = 0;
 function syncSliders() {
   $('az').value = aim.az; $('el').value = aim.el; $('power').value = aim.power;
   $('az-out').textContent = `${aim.az.toFixed(0)}°`;
@@ -775,8 +776,54 @@ async function start() {
       gl.depthMask(true);
     }
 
-    // HUD
-    currentLevel = header[25] > 1.5 ? 2 : 1;
+    // HUD + scoring (0013): score/combo from packet header
+    // [9]=score [14]=combo multiplier [15]=combo count [26]=window.
+    const lvl = header[25] > 1.5 ? 2 : 1;
+    const score = Math.floor(header[9]);
+    const pctNow = header[23] > 0 ? header[24] / header[23] * 100 : 0;
+    if (lvl !== scoreLevel || score < lastScore || header[24] < lastDestroyed) {
+      // Restart / level switch: reset popups, milestones, best.
+      scoreLevel = lvl; lastScore = score; lastDestroyed = header[24];
+      milestonesHit = new Set();
+      bestScore = Number(localStorage.getItem('canon-blood-best-' + lvl) || 0);
+      document.getElementById('popups').replaceChildren();
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      try { localStorage.setItem('canon-blood-best-' + lvl, String(bestScore)); } catch {}
+    }
+    if (score > lastScore && lastScore >= 0) {
+      const gain = score - lastScore;
+      if (gain >= 40) {
+        const el = document.createElement('div');
+        el.className = 'popup';
+        el.textContent = '+' + gain.toLocaleString();
+        el.style.left = (44 + Math.random() * 18) + '%';
+        el.style.top = (34 + Math.random() * 14) + '%';
+        const box = document.getElementById('popups');
+        box.appendChild(el);
+        while (box.children.length > 14) box.firstChild.remove();
+        setTimeout(() => el.remove(), 1200);
+      }
+    }
+    lastScore = score; lastDestroyed = header[24];
+    for (const m of [25, 50, 75, 90]) {
+      if (pctNow >= m && !milestonesHit.has(m)) {
+        milestonesHit.add(m);
+        const toast = document.getElementById('toast');
+        toast.textContent = m + '% demolished';
+        toast.classList.add('show');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => toast.classList.remove('show'), 2200);
+      }
+    }
+    const comboMult = header[14] || 1;
+    const comboEl = document.getElementById('combo');
+    comboEl.style.opacity = header[15] > 1 ? '1' : '0';
+    document.getElementById('combo-mult').textContent = '×' + comboMult.toFixed(2).replace(/0$/, '');
+    document.getElementById('combo-count').textContent = Math.floor(header[15]) + ' combo';
+    document.getElementById('best').textContent = bestScore.toLocaleString();
+    currentLevel = lvl;
     $('subtitle').textContent = currentLevel === 2
       ? 'Level 2 · two-story stucco house · unlimited shots'
       : 'Level 1 · Florida house demolition · unlimited shots';
@@ -785,7 +832,7 @@ async function start() {
     $('shots').textContent = '∞';
     const destroyedPct = header[23] > 0 ? Math.floor(header[24] / header[23] * 100) : 0;
     $('remaining').textContent = destroyedPct + '%';
-    $('score').textContent = Math.floor(header[9]);
+    $('score').textContent = score.toLocaleString();
     $('fire-btn').disabled = header[8] <= 0;
     if ((frame++ & 31) === 0) {
       $('fps').textContent = `${fpsEma.toFixed(0)} fps · ${Math.floor(header[11])} instances · ${pcount} particles`;

@@ -185,6 +185,28 @@ Its fidelity does **not** mainly come from solver throughput. Ranked:
   water removed; Demolished modal, win lock and confetti removed
   — firing continues past 50% (permanent Blood test).
 
+- 0013 (Anton playtest): neighbour-house silhouettes removed from
+  the sea (the remaining "concrete blocks in the water" on Level 2);
+  only island/sea/sky beyond the shore. Layered explosion: warm
+  flash, fireball with age-based colour evolution orange -> red ->
+  dark smoke (alpha > 1.2 marks fire), rising smoke column,
+  ballistic sparks, heavy debris (alpha ~1.0), ground dust ring,
+  subtler shockwave ring. Settle much sooner: diagnosis showed most
+  lingering bodies were near-motionless with sleep timers reset by
+  loaded welds, plus a few rubble pieces re-energized in the pile.
+  Fixes: forced sleep for rubble/low/displaced at higher thresholds,
+  loaded-weld sleep block only near failure for rubble, rubble
+  speed/angular caps + stronger rubble pile damping (never damping
+  a genuine fall), quiet-scene island sleep gated on >4 s since the
+  last shot (earlier ungated attempts froze collapse between shots:
+  scan 47% -> 19%), weld factors 0.96/1.03 (was 1.0/1.22) to keep
+  scan destruction comparable. Lamp posts are destructible bodies
+  on both levels (base/post/head/cap). Destruction scoring: points
+  by kind x combo multiplier (2.5 s chain window, cap x3), host
+  popups/best-per-level/milestone toasts. GitHub Pages workflow +
+  README live link (deploy runs on Anton's push; Pages source must
+  be set to GitHub Actions once).
+
 ### Phase C — presentation depth
 
 - Render-target post: bloom for lanterns/muzzle/explosion, optional

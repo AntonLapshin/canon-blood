@@ -8,17 +8,22 @@ purchasable cannonballs, and 40 levels. See [PLAN.md](PLAN.md);
 [DESTRUCTION-PLAN.md](DESTRUCTION-PLAN.md) covers the destruction-fidelity
 work borrowed from Patch's destruction demo.
 
+**▶ Play it: <https://antonlapshin.github.io/canon-blood/>**
+(deployed by GitHub Actions on every push to `main` — see
+`.github/workflows/pages.yml`. If the link 404s, enable Pages once
+under repo Settings → Pages → Source: **GitHub Actions**.)
+
 ![Canon Blood M0](docs/screenshot.jpg)
 
 ## Status: Florida house demolition
 
 The Blood core (`main.blood`) owns simulation, physics, particles,
 camera and render-data generation, compiled to a zero-import Wasm module
-(~94 KB, ~31 KB gzipped). The current level is a destructible Florida
-CBS house: **504 individual rigid bodies** — concrete-block walls with
+(~172 KB, ~52 KB gzipped). The current level is a destructible Florida
+CBS house: **516 individual rigid bodies** — concrete-block walls with
 stucco paint, concrete-tile gable roof on wood trusses, stud/drywall
 interior partition, doors, windows, garage door, porch, furniture,
-water heater, propane tank — held together by **1,895 load-armed welds**:
+water heater, propane tank — held together by **1,901 load-armed welds**:
 at reset the house settles under eased-on gravity with unbreakable welds,
 each weld's standing load is measured, and it is armed at floor +
 margin × load, so load-bearing joints are strong and lightly loaded ones
@@ -37,13 +42,21 @@ lighting, ACES tonemapping with a warm grade and vignette,
 shockwave/splash rings, 16,384 particles, and synthesized WebAudio
 impacts (no audio assets; M mutes).
 Unlimited cannonballs and no win lock: demolish as long as you
-like, score and destroyed % keep counting past 50%. Aim with
-the sliders or by dragging, scroll for power, FIRE / Space, R restart,
-M mute.
+like, score and destroyed % keep counting past 50%. Scoring:
+points by piece value (propane tank 500, lamp head 150, block 40…)
+times a combo multiplier that builds while destruction chains
+within 2.5 s (up to ×3), floating +points popups, best score per
+level kept in localStorage, milestone toasts at 25/50/75/90%.
+Lamp posts (terrace pair + Level 2 yard lamp) are destructible
+bodies — base, post segments, shattering lantern head, cap.
+Propane explosions are layered: warm flash, fireball cooling
+orange → red → dark smoke, rising smoke column, ballistic sparks,
+debris, ground dust ring. Aim with the sliders or by dragging,
+scroll for power, FIRE / Space, R restart, M mute.
 
 Two levels: Level 1 is the original Florida house; Level 2 is a
 two-story stucco house with a garage wing, coral entry door, louvered
-shutters and gray tile hip roofs (727 bodies). Switch with the
+shutters and gray tile hip roofs (745 bodies). Switch with the
 Level 1 / Level 2 buttons or keys 1/2; R restarts the current
 level. Both houses use
 load-armed, material-typed welds (see DESTRUCTION-PLAN.md), a swept
