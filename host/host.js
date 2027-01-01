@@ -576,12 +576,14 @@ function breakSound(count) {
   if (count >= 4) thump(Math.min(0.65, 0.25 + count * 0.03));
 }
 function audioTick(header) {
-  const cur = { shots: header[8], destroyed: header[24], shake: header[16] };
+  // header[27] = shots-fired counter (0014: shots header no longer
+  // decrements, rapid fire is unlimited).
+  const cur = { shots: header[27], destroyed: header[24], shake: header[16] };
   const prev = audio.prev;
   audio.prev = cur;
   if (!prev || !audio.ctx) return;
-  if (cur.destroyed < prev.destroyed) return;          // restart
-  if (cur.shots < prev.shots) fireSound();
+  if (cur.destroyed < prev.destroyed || cur.shots < prev.shots) return;  // restart
+  if (cur.shots > prev.shots) fireSound();
   const broke = cur.destroyed - prev.destroyed;
   if (broke > 0) breakSound(broke);
   const shakeJump = cur.shake - prev.shake;
@@ -609,7 +611,7 @@ function syncSliders() {
 for (const key of ['az', 'el', 'power']) {
   $(key).addEventListener('input', (e) => { aim[key] = parseFloat(e.target.value); syncSliders(); });
 }
-$('fire-btn').addEventListener('click', () => { fireQueued = 1; });
+$('fire-btn').addEventListener('click', () => { fireQueued++; });
 $('level1-btn').addEventListener('click', () => { levelQueued = 1; });
 $('level2-btn').addEventListener('click', () => { levelQueued = 2; });
 let dragging = null;
@@ -627,7 +629,7 @@ canvas.addEventListener('wheel', (e) => {
   syncSliders();
 }, { passive: false });
 window.addEventListener('keydown', (e) => {
-  if (e.code === 'Space' || e.code === 'Enter') { fireQueued = 1; e.preventDefault(); }
+  if (e.code === 'Space' || e.code === 'Enter') { fireQueued++; e.preventDefault(); }
   if (e.code === 'KeyR') restartQueued = 1;
   if (e.code === 'Digit1') levelQueued = 1;
   if (e.code === 'Digit2') levelQueued = 2;
@@ -833,7 +835,7 @@ async function start() {
     const destroyedPct = header[23] > 0 ? Math.floor(header[24] / header[23] * 100) : 0;
     $('remaining').textContent = destroyedPct + '%';
     $('score').textContent = score.toLocaleString();
-    $('fire-btn').disabled = header[8] <= 0;
+    $('fire-btn').disabled = false;  // unlimited balls (0014)
     if ((frame++ & 31) === 0) {
       $('fps').textContent = `${fpsEma.toFixed(0)} fps · ${Math.floor(header[11])} instances · ${pcount} particles`;
       // Adaptive resolution

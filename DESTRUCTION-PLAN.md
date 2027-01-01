@@ -207,6 +207,38 @@ Its fidelity does **not** mainly come from solver throughput. Ranked:
   README live link (deploy runs on Anton's push; Pages source must
   be set to GitHub Actions once).
 
+- 0014 (Anton playtest): explosion x10 — blast radius 5.2 -> 8.4,
+  impulse coefficient 15 -> 48 (~10x kinetic energy per body),
+  welds cut by blast pressure vs hardness, glass/drywall/tile
+  destroyed in the core, growing spherical blast shell (520 fire
+  particles on a sphere front) + cooling core/smoke/sparks/debris.
+  Explosive barrels inside both houses (L1: garage/living/back/
+  entry; L2: garage/living/kitchen/upstairs x2), free-standing
+  (no welds), chain-detonate from blast or direct ball hit only —
+  debris impacts do not set the fuse (collapse-triggered chains
+  launched roofs). Hanging-roof fix: periodic structural support
+  check propagates "supported" from structural ground contact
+  through vertically-adjacent welds between undestroyed structural
+  bodies (partition studs/glass/fabric/drywall do not carry
+  support); high unsupported structure with damage nearby is woken
+  and its welds fatigue-boosted. Walls-deleted/no-wake regression
+  test both levels (0013: roof hung forever, 0 awake). Settle/
+  traction: friction raised, static tangential zeroing, stronger
+  rolling resistance and pile damping, fatigue completes in ~1 s,
+  no sleeping in mid-air (blast apex) or via island sleep.
+  Present-balls limit removed: 128-ball pool, oldest recycled,
+  host queues clicks between frames, shots counter in packet
+  header[27] for audio. Pages workflow: configure-pages
+  enablement: true (0013 run failed there, site 404; build itself
+  succeeded in CI). Measured (Node harness): idle 0% both levels;
+  walls-only roof 5.12 -> 1.20 (L1, by 3 s) / 6.60 -> 1.47 (L2,
+  by 10 s); support-removal roof -> 4.00/1.06 alive-tile avg,
+  settle awake 10/0 at 10 s; single outdoor barrel 72.9%/90.3%
+  destroyed after chains (0013: ~1%); one indoor barrel 35.2%/
+  82.3%; scan 47.9%/68.9% (0013: 49.2/38.9 — Level 2 barrels are
+  now prime targets), scan settle awake 1/9 and score ~flat at
+  +10 s; rapid fire 100 balls present, no refusal.
+
 ### Phase C — presentation depth
 
 - Render-target post: bloom for lanterns/muzzle/explosion, optional

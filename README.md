@@ -10,7 +10,8 @@ work borrowed from Patch's destruction demo.
 
 **▶ Play it: <https://antonlapshin.github.io/canon-blood/>**
 (deployed by GitHub Actions on every push to `main` — see
-`.github/workflows/pages.yml`. If the link 404s, enable Pages once
+`.github/workflows/pages.yml`, which auto-enables Pages via
+`enablement: true`. If the link still 404s, enable Pages once
 under repo Settings → Pages → Source: **GitHub Actions**.)
 
 ![Canon Blood M0](docs/screenshot.jpg)
@@ -19,8 +20,8 @@ under repo Settings → Pages → Source: **GitHub Actions**.)
 
 The Blood core (`main.blood`) owns simulation, physics, particles,
 camera and render-data generation, compiled to a zero-import Wasm module
-(~172 KB, ~52 KB gzipped). The current level is a destructible Florida
-CBS house: **516 individual rigid bodies** — concrete-block walls with
+(~178 KB, ~54 KB gzipped). The current level is a destructible Florida
+CBS house: **520 individual rigid bodies** — concrete-block walls with
 stucco paint, concrete-tile gable roof on wood trusses, stud/drywall
 interior partition, doors, windows, garage door, porch, furniture,
 water heater, propane tank — held together by **1,901 load-armed welds**:
@@ -49,14 +50,18 @@ within 2.5 s (up to ×3), floating +points popups, best score per
 level kept in localStorage, milestone toasts at 25/50/75/90%.
 Lamp posts (terrace pair + Level 2 yard lamp) are destructible
 bodies — base, post segments, shattering lantern head, cap.
-Propane explosions are layered: warm flash, fireball cooling
-orange → red → dark smoke, rising smoke column, ballistic sparks,
-debris, ground dust ring. Aim with the sliders or by dragging,
-scroll for power, FIRE / Space, R restart, M mute.
+Propane explosions are layered and big: a growing spherical
+blast shell, fireball cooling orange → red → dark smoke, rising
+smoke column, ballistic sparks, debris, ground dust ring — and
+both houses have explosive barrels inside (garage, living room,
+kitchen, upstairs) that chain-detonate. Rapid fire never blocks:
+128 cannonballs can be present at once, oldest recycled. Aim with
+the sliders or by dragging, scroll for power, FIRE / Space, R restart,
+M mute.
 
 Two levels: Level 1 is the original Florida house; Level 2 is a
 two-story stucco house with a garage wing, coral entry door, louvered
-shutters and gray tile hip roofs (745 bodies). Switch with the
+shutters and gray tile hip roofs (750 bodies). Switch with the
 Level 1 / Level 2 buttons or keys 1/2; R restarts the current
 level. Both houses use
 load-armed, material-typed welds (see DESTRUCTION-PLAN.md), a swept
