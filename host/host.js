@@ -427,7 +427,7 @@ function multiply(a, b) {
 
 // ---------------------------------------------------------------- input/UI
 const $ = (id) => document.getElementById(id);
-const aim = { az: 0, el: 13, power: 27 };
+const aim = { az: 0, el: 13, power: 30 };
 let fireQueued = 0, restartQueued = 0;
 function syncSliders() {
   $('az').value = aim.az; $('el').value = aim.el; $('power').value = aim.power;
@@ -451,7 +451,7 @@ canvas.addEventListener('pointermove', (e) => {
 canvas.addEventListener('pointerup', () => { dragging = null; });
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
-  aim.power = Math.max(14, Math.min(36, aim.power - Math.sign(e.deltaY) * 0.8));
+  aim.power = Math.max(14, Math.min(44, aim.power - Math.sign(e.deltaY) * 0.8));
   syncSliders();
 }, { passive: false });
 window.addEventListener('keydown', (e) => {
