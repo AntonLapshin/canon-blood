@@ -8,25 +8,29 @@ purchasable cannonballs, and 40 levels. See [PLAN.md](PLAN.md).
 
 ![Canon Blood M0](docs/screenshot.jpg)
 
-## Status: M1 physics + M2 beauty
+## Status: Florida house demolition
 
 The Blood core (`main.blood`) owns simulation, physics, particles,
 camera and render-data generation, compiled to a zero-import Wasm module
-(~43 KB, ~17 KB gzipped). Physics is a hand-written rigid-body engine:
-OBB bodies, SAT collision with multi-point manifolds, sequential
-impulses with Coulomb friction and restitution, sleeping, adaptive
-substeps (~360 Hz) so outcomes are frame-rate independent. The host
-(`host/`) is a thin hand-written WebGL2 shell: instanced draws from a
-frame packet in linear memory, 2048px PCF shadow mapping, procedural
-material shaders (wood grain, stone, metal, glass fresnel, grass,
-rock strata, animated water, TNT bands, gold), ACES tonemapping,
-shockwave/splash rings, input forwarding, DOM HUD. Aim with the
-sliders or by dragging, scroll for power, FIRE / Space to shoot,
-R to restart. Clear the fortress (27 targets) in 5 shots.
+(~81 KB, ~27 KB gzipped). The current level is a destructible Florida
+CBS house: **485 individual rigid bodies** — concrete-block walls with
+stucco paint, concrete-tile gable roof on wood trusses, stud/drywall
+interior partition, doors, windows, garage door, porch, furniture,
+water heater, propane tank — held together by **1,509 breakable mortar
+bonds** that snap under real damage with dust bursts. Physics: OBB
+bodies, SAT collision with multi-point manifolds, sequential impulses
+with Coulomb friction and material restitution, sleeping bodies that
+wake on impact and chain-propagate, uniform-grid broadphase, adaptive
+substeps. The host (`host/`) is a thin hand-written WebGL2 shell:
+instanced draws from a frame packet, 2048px PCF shadow mapping,
+procedural material shaders (stucco block seams, barrel roof tiles,
+concrete joints, wood grain, glass fresnel, animated water, palm
+fronds), ACES tonemapping, shockwave/splash rings, 16,384 particles.
+You have 10 cannonballs; destroy 60% of the house to win. Aim with
+the sliders or by dragging, scroll for power, FIRE / Space, R restart.
 
-Next milestones (PLAN.md §11): M3 gameplay parity with Canon
-(12 levels, mass setting, stars), M4 juice + procedural audio,
-M5 career/shop/40 levels, M6 GitHub Pages ship.
+Levels/progression (PLAN.md M3+) are paused while the house
+destruction sandbox is refined.
 
 ## Build & run
 

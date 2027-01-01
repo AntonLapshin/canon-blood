@@ -117,6 +117,27 @@ void main() {
     base *= 0.9 + noise(vWorld.xy * 8.0) * 0.2;
   } else if (mat == 10) {    // gold
     rough = 0.22; metalness = 0.9;
+  } else if (mat == 11) {    // stucco over concrete block: seams + speckle
+    float seamY = smoothstep(0.035, 0.0, abs(fract(vWorld.y / 0.42) - 0.5) * 0.42 - 0.175);
+    float seamX = smoothstep(0.03, 0.0, abs(fract((vWorld.x + vWorld.z + floor(vWorld.y / 0.42) * 0.5)) - 0.5) - 0.46);
+    base *= 1.0 - max(seamY, seamX) * 0.16;
+    base *= 0.94 + noise(vWorld.xy * 22.0 + vWorld.z * 17.0) * 0.11;
+  } else if (mat == 12) {    // concrete roof tile: barrel-tile ridges
+    float ridge = sin(vLocal.z * 44.0) * 0.5 + 0.5;
+    base *= 0.78 + ridge * 0.34;
+    base *= 0.92 + noise(vWorld.xz * 9.0) * 0.16;
+    rough = 0.7;
+  } else if (mat == 13) {    // concrete slab/driveway: joints + stains
+    float joint = smoothstep(0.04, 0.0, abs(fract(vWorld.x / 2.4) - 0.5) * 2.4 - 1.14);
+    float joint2 = smoothstep(0.04, 0.0, abs(fract(vWorld.z / 2.4) - 0.5) * 2.4 - 1.14);
+    base *= 1.0 - max(joint, joint2) * 0.22;
+    base *= 0.90 + noise(vWorld.xz * 3.0) * 0.18;
+  } else if (mat == 14) {    // fabric
+    base *= 0.92 + noise(vWorld.xy * 30.0 + vWorld.z * 24.0) * 0.14;
+    rough = 0.95;
+  } else if (mat == 15) {    // palm fronds
+    float rib = sin((vLocal.x + vLocal.y) * 30.0) * 0.5 + 0.5;
+    base *= 0.78 + rib * 0.4;
   }
   vec3 sun = normalize(vec3(-0.45, 0.85, 0.35));
   float diff = max(dot(n, sun), 0.0);
@@ -359,16 +380,16 @@ function ortho(l, r, b, t, n, f) {
 const SUN_DIR = [-0.45, 0.85, 0.35];
 const sunLen = Math.hypot(...SUN_DIR);
 const sunUnit = SUN_DIR.map((v) => v / sunLen);
-const lightVP = multiply(ortho(-34, 34, -34, 34, 5, 140),
+const lightVP = multiply(ortho(-40, 40, -40, 40, 5, 150),
   lookAt(sunUnit.map((v) => v * 70), [0, 0, 0]));
 
 // Instance buffer: 4 regions x 128 instances x 16 floats (see main.blood)
 const instanceBuffer = gl.createBuffer();
 gl.bindBuffer(gl.ARRAY_BUFFER, instanceBuffer);
-gl.bufferData(gl.ARRAY_BUFFER, 768 * 16 * 4, gl.DYNAMIC_DRAW);
+gl.bufferData(gl.ARRAY_BUFFER, 3072 * 16 * 4, gl.DYNAMIC_DRAW);
 const particleBuffer = gl.createBuffer();
 gl.bindBuffer(gl.ARRAY_BUFFER, particleBuffer);
-gl.bufferData(gl.ARRAY_BUFFER, 8192 * 8 * 4, gl.DYNAMIC_DRAW);
+gl.bufferData(gl.ARRAY_BUFFER, 16384 * 8 * 4, gl.DYNAMIC_DRAW);
 const laneBuffer = gl.createBuffer();
 gl.bindBuffer(gl.ARRAY_BUFFER, laneBuffer);
 gl.bufferData(gl.ARRAY_BUFFER, 160 * 3 * 4, gl.DYNAMIC_DRAW);
@@ -406,7 +427,7 @@ function multiply(a, b) {
 
 // ---------------------------------------------------------------- input/UI
 const $ = (id) => document.getElementById(id);
-const aim = { az: 0, el: 16, power: 24 };
+const aim = { az: 0, el: 13, power: 27 };
 let fireQueued = 0, restartQueued = 0;
 function syncSliders() {
   $('az').value = aim.az; $('el').value = aim.el; $('power').value = aim.power;
@@ -472,9 +493,9 @@ async function start() {
     fireQueued = 0; restartQueued = 0;
     const mem = e.memory.buffer;
     const header = new Float32Array(mem, packetPtr, 32);
-    const instances = new Float32Array(mem, packetPtr + 128, 768 * 16);
-    const particles = new Float32Array(mem, packetPtr + 128 + 12288 * 4, 8192 * 8);
-    const lane = new Float32Array(mem, packetPtr + 128 + 12288 * 4 + 65536 * 4, 160 * 3);
+    const instances = new Float32Array(mem, packetPtr + 128, 3072 * 16);
+    const particles = new Float32Array(mem, packetPtr + 128 + 49152 * 4, 16384 * 8);
+    const lane = new Float32Array(mem, packetPtr + 128 + 49152 * 4 + 131072 * 4, 160 * 3);
     const cam = [header[0], header[1], header[2]];
     const target = [header[3], header[4], header[5]];
     const aspect = canvas.width / Math.max(canvas.height, 1);
@@ -503,7 +524,7 @@ async function start() {
       if (counts[kind] <= 0) continue;
       gl.bindVertexArray(meshes[kind].vao);
       gl.bindBuffer(gl.ARRAY_BUFFER, instanceBuffer);
-      const base = kind * 128 * 16 * 4, stride = 16 * 4;
+      const base = kind * 512 * 16 * 4, stride = 16 * 4;
       for (const [loc, size, off] of [[2, 3, 0], [3, 3, 12], [4, 4, 24], [6, 1, 60]]) {
         gl.enableVertexAttribArray(loc);
         gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride, base + off);
@@ -528,7 +549,7 @@ async function start() {
       if (counts[kind] <= 0) continue;
       gl.bindVertexArray(meshes[kind].vao);
       gl.bindBuffer(gl.ARRAY_BUFFER, instanceBuffer);
-      const base = kind * 128 * 16 * 4, stride = 16 * 4;
+      const base = kind * 512 * 16 * 4, stride = 16 * 4;
       const attribs = [[2, 3, 0], [3, 3, 12], [4, 4, 24], [5, 4, 40], [6, 1, 60]];
       for (const [loc, size, off] of attribs) {
         gl.enableVertexAttribArray(loc);
@@ -578,15 +599,16 @@ async function start() {
 
     // HUD
     $('shots').textContent = Math.floor(header[8]);
-    $('remaining').textContent = Math.floor(header[10]);
+    const destroyedPct = header[23] > 0 ? Math.floor(header[24] / header[23] * 100) : 0;
+    $('remaining').textContent = destroyedPct + '%';
     $('score').textContent = Math.floor(header[9]);
     $('fire-btn').disabled = header[8] <= 0 || header[14] > 0;
     if ((header[14] > 0 || header[15] > 0) && !bannerShown) {
       bannerShown = true;
-      $('banner-title').textContent = header[14] > 0 ? 'Victory! 🎉' : 'Out of shots';
+      $('banner-title').textContent = header[14] > 0 ? 'Demolished! 🎉' : 'Out of shots';
       $('banner-text').textContent = header[14] > 0
-        ? `Table cleared with ${Math.floor(header[8])} shots to spare · score ${Math.floor(header[9])}`
-        : `${Math.floor(header[10])} still on the table · score ${Math.floor(header[9])}`;
+        ? `${destroyedPct}% of the house destroyed with ${Math.floor(header[8])} shots to spare · score ${Math.floor(header[9])}`
+        : `${destroyedPct}% destroyed (need 60%) · score ${Math.floor(header[9])}`;
       $('banner').classList.add('show');
     }
     if (header[14] <= 0 && header[15] <= 0) bannerShown = false;

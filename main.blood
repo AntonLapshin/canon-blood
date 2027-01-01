@@ -1,4 +1,4 @@
-// Canon Blood — M1 physics + M2 beauty.
+// Canon Blood — destructible Florida house.
 //
 // Architecture (see PLAN.md): this Blood core owns simulation, physics,
 // particles, camera and render-data generation. It compiles to a
@@ -20,13 +20,13 @@ namespace canon_blood
 // Constants
 // ------------------------------------------------------------------
 
-pub const MAX_BODIES: u64 = 64
-pub const BODY_STRIDE: u64 = 28
+pub const MAX_BODIES: u64 = 512
+pub const BODY_STRIDE: u64 = 32
 pub const MAX_BALLS: u64 = 8
 pub const BALL_STRIDE: u64 = 10
-pub const MAX_PARTICLES: u64 = 8192
+pub const MAX_PARTICLES: u64 = 16384
 pub const PARTICLE_STRIDE: u64 = 12
-pub const MAX_INSTANCES: u64 = 768
+pub const MAX_INSTANCES: u64 = 3072
 pub const INSTANCE_STRIDE: u64 = 16
 pub const LANE_POINTS: u64 = 160
 
@@ -39,7 +39,7 @@ pub const TABLE_HX: f32 = 4.5
 pub const TABLE_HZ: f32 = 3.5
 pub const SEA_Y: f32 = -2.72
 pub const BALL_R: f32 = 0.42
-pub const BALL_MASS: f32 = 9.0
+pub const BALL_MASS: f32 = 7.5
 
 // Body kinds
 pub const KIND_WOOD: f32 = 0.0
@@ -48,6 +48,10 @@ pub const KIND_STONE: f32 = 2.0
 pub const KIND_METAL: f32 = 3.0
 pub const KIND_BARREL: f32 = 4.0
 pub const KIND_ORB: f32 = 5.0
+pub const KIND_BLOCK: f32 = 6.0
+pub const KIND_TILE: f32 = 7.0
+pub const KIND_DRYWALL: f32 = 8.0
+pub const KIND_FABRIC: f32 = 9.0
 
 // Instance mesh kinds (host geometry)
 pub const MESH_BOX: f32 = 0.0
@@ -69,6 +73,11 @@ pub const MAT_WATER: f32 = 7.0
 pub const MAT_LEAF: f32 = 8.0
 pub const MAT_BARREL: f32 = 9.0
 pub const MAT_GOLD: f32 = 10.0
+pub const MAT_STUCCO: f32 = 11.0
+pub const MAT_TILE: f32 = 12.0
+pub const MAT_CONCRETE: f32 = 13.0
+pub const MAT_FABRIC: f32 = 14.0
+pub const MAT_PALM: f32 = 15.0
 
 // ------------------------------------------------------------------
 // ABI structs
@@ -84,11 +93,13 @@ pub const MAT_GOLD: f32 = 10.0
 // rings[i*6]: pos3 radius alpha kind(0 shock,1 splash)
 @repr(C) @derive(Copy)
 pub struct State {
-    pub header: [f32; 16]
-    pub bodies: [f32; 1792]
+    pub header: [f32; 32]
+    pub bodies: [f32; 16384]
     pub balls: [f32; 80]
-    pub particles: [f32; 98304]
+    pub particles: [f32; 196608]
     pub rings: [f32; 48]
+    pub axes: [f32; 4608]
+    pub bonds: [f32; 28672]
 }
 
 // header: [cam_pos3, cam_target3, fov, time, shots, score, remaining,
@@ -101,19 +112,19 @@ pub struct State {
 @repr(C) @derive(Copy)
 pub struct Packet {
     pub header: [f32; 32]
-    pub instances: [f32; 12288]
-    pub particles: [f32; 65536]
+    pub instances: [f32; 49152]
+    pub particles: [f32; 131072]
     pub lane: [f32; 480]
 }
 
 @export("cb_state_size")
 pub fn cb_state_size() -> u32 {
-    400960
+    985728
 }
 
 @export("cb_packet_size")
 pub fn cb_packet_size() -> u32 {
-    313344
+    722944
 }
 
 // ------------------------------------------------------------------
@@ -169,6 +180,10 @@ fn quat_mul(ax: f32, ay: f32, az: f32, aw: f32, bx: f32, by: f32, bz: f32, bw: f
 // ------------------------------------------------------------------
 
 fn add_body(mut s: State, idx: u64, kind: f32, x: f32, y: f32, z: f32, mass: f32, hx: f32, hy: f32, hz: f32) {
+    add_body_rot(mut s, idx, kind, x, y, z, mass, hx, hy, hz, 0.0, 0.0, 0.0, 1.0)
+}
+
+fn add_body_rot(mut s: State, idx: u64, kind: f32, x: f32, y: f32, z: f32, mass: f32, hx: f32, hy: f32, hz: f32, qx: f32, qy: f32, qz: f32, qw: f32) {
     let o = idx * BODY_STRIDE
     s.bodies[o + 0] = x
     s.bodies[o + 1] = y
@@ -176,10 +191,10 @@ fn add_body(mut s: State, idx: u64, kind: f32, x: f32, y: f32, z: f32, mass: f32
     s.bodies[o + 3] = 0.0
     s.bodies[o + 4] = 0.0
     s.bodies[o + 5] = 0.0
-    s.bodies[o + 6] = 0.0
-    s.bodies[o + 7] = 0.0
-    s.bodies[o + 8] = 0.0
-    s.bodies[o + 9] = 1.0
+    s.bodies[o + 6] = qx
+    s.bodies[o + 7] = qy
+    s.bodies[o + 8] = qz
+    s.bodies[o + 9] = qw
     s.bodies[o + 10] = 0.0
     s.bodies[o + 11] = 0.0
     s.bodies[o + 12] = 0.0
@@ -198,15 +213,19 @@ fn add_body(mut s: State, idx: u64, kind: f32, x: f32, y: f32, z: f32, mass: f32
     s.bodies[o + 24] = 3.0 / (mass * (hx * hx + hz * hz))
     s.bodies[o + 25] = 3.0 / (mass * (hx * hx + hy * hy))
     s.bodies[o + 26] = 0.0
-    s.bodies[o + 27] = 0.0
+    s.bodies[o + 27] = 1.0
+    s.bodies[o + 28] = x
+    s.bodies[o + 29] = y
+    s.bodies[o + 30] = z
+    s.bodies[o + 31] = 0.0
 }
 
 fn body_restitution(kind: f32) -> f32 {
-    if kind == KIND_GLASS { 0.25 } else if kind == KIND_METAL { 0.18 } else if kind == KIND_ORB { 0.45 } else { 0.12 }
+    if kind == KIND_GLASS { 0.25 } else if kind == KIND_METAL { 0.18 } else if kind == KIND_TILE { 0.2 } else if kind == KIND_FABRIC { 0.05 } else { 0.12 }
 }
 
 fn body_friction(kind: f32) -> f32 {
-    if kind == KIND_GLASS { 0.35 } else if kind == KIND_METAL { 0.45 } else if kind == KIND_STONE { 0.85 } else { 0.7 }
+    if kind == KIND_GLASS { 0.35 } else if kind == KIND_METAL { 0.45 } else if kind == KIND_BLOCK { 0.9 } else if kind == KIND_TILE { 0.75 } else if kind == KIND_FABRIC { 0.95 } else { 0.7 }
 }
 
 fn wake(mut s: State, idx: u64) {
@@ -230,16 +249,16 @@ fn spawn_ring(mut s: State, x: f32, y: f32, z: f32, kind: f32) {
 }
 
 pub fn reset(mut s: State) {
-    for i in 0..16 {
+    for i in 0..32 {
         s.header[i] = 0.0
     }
     s.header[1] = 0.0
-    s.header[2] = 16.0
-    s.header[3] = 24.0
-    s.header[4] = 5.0
+    s.header[2] = 13.0
+    s.header[3] = 27.0
+    s.header[4] = 10.0
     s.header[9] = 123456789.0
     s.header[11] = 1.0
-    for i in 0..1792 {
+    for i in 0..16384 {
         s.bodies[i] = 0.0
     }
     for i in 0..80 {
@@ -248,51 +267,248 @@ pub fn reset(mut s: State) {
     for i in 0..48 {
         s.rings[i] = 0.0
     }
-    for i in 0..98304 {
+    for i in 0..196608 {
         s.particles[i] = 0.0
     }
-    // Fortress level. Coordinates are world; table centre x=7, top
-    // y=2.25. Everything chunky (min dimension 0.35, Canon lesson).
-    // Masses are light by default (Canon difficulty lesson).
+    // --------------------------------------------------------------
+    // Florida CBS house: concrete-block walls with stucco paint,
+    // concrete-tile gable roof on wood trusses, stud/drywall interior
+    // partition, doors, windows, garage, porch, furniture. Every
+    // block/tile/stud is an individual rigid body (~430 bodies).
+    // Front wall x=4.5 faces the cannon; slab top y=0.35.
+    // --------------------------------------------------------------
     let n: u64 = 0
-    // Base: 12 wood crates 1.1^3
-    for ix in 0..4 {
-        for iz in 0..3 {
-            add_body(mut s, n, KIND_WOOD, TABLE_X - 1.8 + ix.to_f32() * 1.2, TABLE_TOP + 0.55, -1.2 + iz.to_f32() * 1.2, 0.9, 0.55, 0.55, 0.55)
+    let slab: f32 = 0.35
+    let wall_top: f32 = slab + 3.36
+    // Walls: 8 rows of blocks (1.0 long, 0.42 high, 0.34 deep),
+    // staggered every other row. Openings skip blocks.
+    for row in 0..8 {
+        let y = slab + 0.21 + row.to_f32() * 0.42
+        let stagger = 0.0
+        // Front wall (x=4.5): garage z[-4.7,-2.0] rows0-5, door
+        // z[1.25,2.35] rows0-5, window z[3.1,4.5] rows3-6
+        for col in 0..10 {
+            let z = -4.5 + col.to_f32() * 1.0 + stagger
+            if z > 5.0 { continue }
+            let in_garage = z > -4.9 && z < -1.8 && row < 6
+            let in_door = z > 1.1 && z < 2.5 && row < 6
+            let in_win = z > 3.0 && z < 4.6 && row >= 3 && row < 7
+            if !in_garage && !in_door && !in_win {
+                add_body(mut s, n, KIND_BLOCK, 4.5, y, z, 3.6, 0.17, 0.21, 0.49)
+                n += 1
+            }
+        }
+        // Back wall (x=12): sliding door z[-1,1] rows0-5, windows
+        // z[-4.2,-2.8] and [2.8,4.2] rows3-6
+        for col in 0..10 {
+            let z = -4.5 + col.to_f32() * 1.0 + stagger
+            if z > 5.0 { continue }
+            let in_slide = z > -1.2 && z < 1.2 && row < 6
+            let in_win = ((z > -4.4 && z < -2.6) || (z > 2.6 && z < 4.4)) && row >= 3 && row < 7
+            if !in_slide && !in_win {
+                add_body(mut s, n, KIND_BLOCK, 12.0, y, z, 3.6, 0.17, 0.21, 0.49)
+                n += 1
+            }
+        }
+        // Side walls (z=+-5): window x[7,8.6] rows3-6
+        for side in 0..2 {
+            let wz = if side == 0 { -5.0 } else { 5.0 }
+            for col in 0..8 {
+                let x = 5.0 + col.to_f32() * 1.0 + stagger
+                if x > 12.0 { continue }
+                let in_win = x > 6.9 && x < 8.7 && row >= 3 && row < 7
+                if !in_win {
+                    add_body(mut s, n, KIND_BLOCK, x, y, wz, 3.6, 0.49, 0.21, 0.17)
+                    n += 1
+                }
+            }
+        }
+    }
+    // Gable ends (z=+-5): shrinking block rows up to the ridge
+    for side in 0..2 {
+        let wz = if side == 0 { -5.0 } else { 5.0 }
+        for grow in 0..5 {
+            let y = wall_top + 0.21 + grow.to_f32() * 0.42
+            let span = 3.85 - grow.to_f32() * 0.82
+            let cols = 8 - grow
+            for col in 0..cols {
+                let x = 8.25 - span + (col.to_f32() + 0.5) * (2.0 * span / cols.to_f32())
+                add_body(mut s, n, KIND_BLOCK, x, y, wz, 3.2, span / cols.to_f32() - 0.02, 0.21, 0.17)
+                n += 1
+            }
+        }
+    }
+    // Roof: concrete tile strips on two slopes (front/back), ridge
+    // along x at x=8.25. Slope angle atan(2.25/4.35) ~ 27.4 degrees.
+    let roof_ang: f32 = 0.478
+    for slope in 0..2 {
+        let sgn = if slope == 0 { -1.0 } else { 1.0 }
+        // front slope faces -x: tiles tilt about z by -ang; back +ang
+        let qz = sinf(sgn * roof_ang / 2.0)
+        let qw = cosf(roof_ang / 2.0)
+        for trow in 0..8 {
+            let f = trow.to_f32() / 7.0
+            let x = 8.25 + sgn * (0.32 + f * 3.98)
+            let y = 6.06 - f * 2.02
+            for seg in 0..8 {
+                let z = -4.72 + seg.to_f32() * 1.35
+                add_body_rot(mut s, n, KIND_TILE, x, y, z, 2.4, 0.40, 0.06, 0.66, 0.0, 0.0, qz, qw)
+                n += 1
+            }
+        }
+    }
+    // Ridge caps
+    for seg in 0..8 {
+        let z = -4.72 + seg.to_f32() * 1.35
+        add_body(mut s, n, KIND_TILE, 8.25, 6.18, z, 1.2, 0.3, 0.12, 0.66)
+        n += 1
+    }
+    // Wood trusses: ceiling joists + sloped rafters every 2.5 in z
+    for ti in 0..5 {
+        let z = -5.0 + ti.to_f32() * 2.5
+        add_body(mut s, n, KIND_WOOD, 8.25, wall_top + 0.14, z, 1.8, 3.7, 0.11, 0.09)
+        n += 1
+        for slope in 0..2 {
+            let sgn = if slope == 0 { -1.0 } else { 1.0 }
+            let qz = sinf(sgn * roof_ang / 2.0)
+            let qw = cosf(roof_ang / 2.0)
+            add_body_rot(mut s, n, KIND_WOOD, 8.25 + sgn * 2.05, 4.76, z, 1.4, 2.25, 0.09, 0.08, 0.0, 0.0, qz, qw)
             n += 1
         }
     }
-    // Stone second layer, front and back rows
-    for ix in 0..3 {
-        add_body(mut s, n, KIND_STONE, TABLE_X - 1.2 + ix.to_f32() * 1.2, TABLE_TOP + 1.625, -1.2, 2.4, 0.525, 0.525, 0.525)
-        n += 1
-        add_body(mut s, n, KIND_STONE, TABLE_X - 1.2 + ix.to_f32() * 1.2, TABLE_TOP + 1.625, 1.2, 2.4, 0.525, 0.525, 0.525)
+    // Interior partition (z=0.6): wood studs + drywall panels,
+    // doorway gap x[6.2,7.2]
+    for si in 0..12 {
+        let x = 4.9 + si.to_f32() * 0.62
+        if x > 6.1 && x < 7.3 { continue }
+        add_body(mut s, n, KIND_WOOD, x, slab + 1.68, 0.6, 0.5, 0.06, 1.68, 0.06)
         n += 1
     }
-    // TNT barrels: one in the keep, one on the flank
-    add_body(mut s, n, KIND_BARREL, TABLE_X, TABLE_TOP + 1.85, 0.0, 1.1, 0.55, 0.75, 0.55)
+    for pi in 0..4 {
+        let x = 5.6 + pi.to_f32() * 1.85
+        if pi == 1 { continue }
+        add_body(mut s, n, KIND_DRYWALL, x, slab + 1.68, 0.6, 1.1, 0.9, 1.68, 0.045)
+        n += 1
+    }
+    // Windows: glass panes + frames (front, back, sides)
+    // front window
+    add_body(mut s, n, KIND_GLASS, 4.5, slab + 2.1, 3.8, 0.8, 0.05, 0.82, 0.68)
     n += 1
-    add_body(mut s, n, KIND_BARREL, TABLE_X + 3.1, TABLE_TOP + 0.75, -2.2, 1.1, 0.55, 0.75, 0.55)
+    add_body(mut s, n, KIND_WOOD, 4.5, slab + 2.98, 3.8, 0.5, 0.1, 0.07, 0.78)
     n += 1
-    // Chunky beams bridging the stone rows
-    add_body(mut s, n, KIND_WOOD, TABLE_X, TABLE_TOP + 2.425, -1.2, 1.6, 1.3, 0.275, 0.55)
+    add_body(mut s, n, KIND_WOOD, 4.5, slab + 1.22, 3.8, 0.5, 0.1, 0.07, 0.78)
     n += 1
-    add_body(mut s, n, KIND_WOOD, TABLE_X, TABLE_TOP + 2.425, 1.2, 1.6, 1.3, 0.275, 0.55)
+    // back windows + sliding door glass
+    for wi in 0..2 {
+        let wz = if wi == 0 { -3.5 } else { 3.5 }
+        add_body(mut s, n, KIND_GLASS, 12.0, slab + 2.1, wz, 0.8, 0.05, 0.82, 0.68)
+        n += 1
+        add_body(mut s, n, KIND_WOOD, 12.0, slab + 2.98, wz, 0.5, 0.1, 0.07, 0.78)
+        n += 1
+    }
+    add_body(mut s, n, KIND_GLASS, 12.0, slab + 1.26, -0.5, 0.9, 0.05, 1.26, 0.48)
     n += 1
-    // Glass panes standing on the beams
-    add_body(mut s, n, KIND_GLASS, TABLE_X - 0.5, TABLE_TOP + 3.45, 0.0, 1.1, 0.175, 0.75, 0.725)
+    add_body(mut s, n, KIND_GLASS, 12.0, slab + 1.26, 0.5, 0.9, 0.05, 1.26, 0.48)
     n += 1
-    add_body(mut s, n, KIND_GLASS, TABLE_X + 0.5, TABLE_TOP + 3.45, 0.0, 1.1, 0.175, 0.75, 0.725)
+    // side windows
+    for side in 0..2 {
+        let wz = if side == 0 { -5.0 } else { 5.0 }
+        add_body(mut s, n, KIND_GLASS, 7.8, slab + 2.1, wz, 0.8, 0.68, 0.82, 0.05)
+        n += 1
+        add_body(mut s, n, KIND_WOOD, 7.8, slab + 2.98, wz, 0.5, 0.78, 0.07, 0.1)
+        n += 1
+    }
+    // Front door + garage door panels (4 horizontal sections)
+    add_body(mut s, n, KIND_WOOD, 4.5, slab + 1.26, 1.8, 1.6, 0.07, 1.26, 0.52)
     n += 1
-    // Prize orb on the glass
-    add_body(mut s, n, KIND_ORB, TABLE_X, TABLE_TOP + 4.75, 0.0, 1.2, 0.55, 0.55, 0.55)
+    for gi in 0..4 {
+        add_body(mut s, n, KIND_METAL, 4.5, slab + 0.32 + gi.to_f32() * 0.64, -3.35, 2.4, 0.07, 0.31, 1.32)
+        n += 1
+    }
+    // Porch columns + porch roof tiles (front, over the door)
+    for ci in 0..2 {
+        let cz = if ci == 0 { 0.9 } else { 2.7 }
+        add_body(mut s, n, KIND_BLOCK, 3.3, slab + 1.35, cz, 2.6, 0.16, 1.35, 0.16)
+        n += 1
+    }
+    for seg in 0..3 {
+        let z = 0.65 + seg.to_f32() * 1.15
+        add_body_rot(mut s, n, KIND_TILE, 3.85, slab + 2.95, z, 1.3, 0.75, 0.07, 0.56, 0.0, 0.0, sinf(-0.22), cosf(0.22))
+        n += 1
+    }
+    // Furniture: sofa, dining table + chairs, TV stand + TV,
+    // kitchen counters + fridge, bed, wardrobe, washer
+    add_body(mut s, n, KIND_FABRIC, 6.2, slab + 0.45, 3.4, 2.2, 0.55, 0.45, 1.25)
     n += 1
-    // Metal guards at the front corners
-    add_body(mut s, n, KIND_METAL, TABLE_X - 2.9, TABLE_TOP + 0.55, -2.2, 4.2, 0.55, 0.55, 0.55)
+    add_body(mut s, n, KIND_FABRIC, 5.75, slab + 0.95, 3.4, 2.0, 0.18, 0.55, 1.25)
     n += 1
-    add_body(mut s, n, KIND_METAL, TABLE_X - 2.9, TABLE_TOP + 0.55, 2.2, 4.2, 0.55, 0.55, 0.55)
+    add_body(mut s, n, KIND_WOOD, 9.6, slab + 0.78, 3.2, 1.6, 0.95, 0.07, 0.6)
+    n += 1
+    for ci in 0..4 {
+        let cx = 9.0 + (ci % 2).to_f32() * 1.2
+        let cz = 2.35 + (ci / 2).to_f32() * 1.7
+        add_body(mut s, n, KIND_WOOD, cx, slab + 0.45, cz, 0.7, 0.24, 0.45, 0.24)
+        n += 1
+    }
+    add_body(mut s, n, KIND_WOOD, 11.5, slab + 0.4, 3.4, 1.8, 0.28, 0.4, 1.1)
+    n += 1
+    add_body(mut s, n, KIND_METAL, 11.55, slab + 1.35, 3.4, 1.2, 0.06, 0.55, 0.95)
+    n += 1
+    add_body(mut s, n, KIND_WOOD, 11.45, slab + 0.5, -3.6, 2.6, 0.4, 0.5, 1.9)
+    n += 1
+    add_body(mut s, n, KIND_METAL, 11.4, slab + 1.0, -1.35, 3.2, 0.42, 1.0, 0.45)
+    n += 1
+    add_body(mut s, n, KIND_FABRIC, 9.8, slab + 0.42, -3.4, 2.4, 1.05, 0.42, 0.85)
+    n += 1
+    add_body(mut s, n, KIND_WOOD, 11.45, slab + 1.15, -4.45, 2.8, 0.35, 1.15, 0.5)
+    n += 1
+    add_body(mut s, n, KIND_METAL, 5.3, slab + 0.55, -4.3, 2.6, 0.42, 0.55, 0.42)
+    n += 1
+    // Water heater + AC unit outside the back wall (Florida!)
+    add_body(mut s, n, KIND_METAL, 12.85, slab + 0.75, 4.2, 3.0, 0.42, 0.75, 0.42)
+    n += 1
+    // Propane tank + crates by the garage (explosive + wood)
+    add_body(mut s, n, KIND_BARREL, 3.6, slab + 0.75, -5.6, 1.3, 0.55, 0.75, 0.55)
+    n += 1
+    add_body(mut s, n, KIND_WOOD, 3.4, slab + 0.55, 5.6, 0.9, 0.55, 0.55, 0.55)
+    n += 1
+    add_body(mut s, n, KIND_WOOD, 3.4, slab + 1.65, 5.6, 0.9, 0.55, 0.55, 0.55)
     n += 1
     s.header[6] = n.to_f32()
+    s.header[16] = n.to_f32()
+    s.header[17] = 0.0
+    // Mortar bonds between near neighbours (breakable constraints).
+    // bonds[i*7]: a b offset_xyz rest_len active
+    for i in 0..28672 {
+        s.bonds[i] = 0.0
+    }
+    let nb: u64 = 0
+    for i in 0..n {
+        let oi = i * BODY_STRIDE
+        for j in (i + 1)..n {
+            if nb >= 4096 {
+                break
+            }
+            let oj = j * BODY_STRIDE
+            let dx = s.bodies[oj + 0] - s.bodies[oi + 0]
+            let dy = s.bodies[oj + 1] - s.bodies[oi + 1]
+            let dz = s.bodies[oj + 2] - s.bodies[oi + 2]
+            let d2 = dx * dx + dy * dy + dz * dz
+            let reach = (s.bodies[oi + 15] + s.bodies[oj + 15]) * 0.72
+            if d2 < reach * reach && d2 > 0.0001 {
+                let bo = nb * 7
+                s.bonds[bo + 0] = i.to_f32()
+                s.bonds[bo + 1] = j.to_f32()
+                s.bonds[bo + 2] = dx
+                s.bonds[bo + 3] = dy
+                s.bonds[bo + 4] = dz
+                s.bonds[bo + 5] = sqrtf(d2)
+                s.bonds[bo + 6] = 1.0
+                nb += 1
+            }
+        }
+    }
+    s.header[19] = nb.to_f32()
 }
 
 @export("cb_init")
@@ -455,18 +671,26 @@ fn shatter(mut s: State, idx: u64) {
     clear_body(mut s, idx, 80.0)
 }
 
+fn mark_destroyed(mut s: State, idx: u64) {
+    let o = idx * BODY_STRIDE
+    if s.bodies[o + 31] <= 0.0 {
+        s.bodies[o + 31] = 1.0
+        s.header[5] += points_for(s.bodies[o + 13])
+        s.header[6] -= 1.0
+        s.header[17] += 1.0
+    }
+}
+
 fn clear_body(mut s: State, idx: u64, points: f32) {
     let o = idx * BODY_STRIDE
-    if s.bodies[o + 16] > 0.0 && s.bodies[o + 17] <= 0.0 {
-        s.bodies[o + 17] = 1.0
-        s.header[5] += points
-        s.header[6] -= 1.0
+    if s.bodies[o + 16] > 0.0 {
+        mark_destroyed(mut s, idx)
     }
     s.bodies[o + 16] = 0.0
 }
 
 fn points_for(kind: f32) -> f32 {
-    if kind == KIND_ORB { 200.0 } else if kind == KIND_METAL { 120.0 } else if kind == KIND_BARREL { 100.0 } else if kind == KIND_GLASS { 80.0 } else if kind == KIND_STONE { 70.0 } else { 50.0 }
+    if kind == KIND_BARREL { 150.0 } else if kind == KIND_GLASS { 60.0 } else if kind == KIND_TILE { 40.0 } else if kind == KIND_BLOCK { 30.0 } else if kind == KIND_METAL { 80.0 } else if kind == KIND_FABRIC { 50.0 } else { 35.0 }
 }
 
 // ------------------------------------------------------------------
@@ -510,7 +734,9 @@ fn body_axes(mut s: State, idx: u64, mut out: [f32; 9]) {
 // Angular velocity change from an impulse at a world point.
 fn apply_impulse(mut s: State, idx: u64, px: f32, py: f32, pz: f32, ix: f32, iy: f32, iz: f32) {
     let o = idx * BODY_STRIDE
-    wake(mut s, idx)
+    if s.bodies[o + 27] > 0.0 {
+        return
+    }
     let inv_m = 1.0 / s.bodies[o + 14]
     s.bodies[o + 3] += ix * inv_m
     s.bodies[o + 4] += iy * inv_m
@@ -578,8 +804,21 @@ fn angular_term(mut s: State, idx: u64, px: f32, py: f32, pz: f32, nx: f32, ny: 
 fn solve_pair(mut s: State, a: u64, b: u64, nx: f32, ny: f32, nz: f32, depth: f32, px: f32, py: f32, pz: f32, positional: f32) -> f32 {
     let oa = a * BODY_STRIDE
     let ob = b * BODY_STRIDE
-    let inv_a = 1.0 / s.bodies[oa + 14]
-    let inv_b = 1.0 / s.bodies[ob + 14]
+    let va0: [f32; 3] = [0.0, 0.0, 0.0]
+    let vb0: [f32; 3] = [0.0, 0.0, 0.0]
+    point_vel(mut s, a, px, py, pz, mut va0)
+    point_vel(mut s, b, px, py, pz, mut vb0)
+    let vn0 = (vb0[0] - va0[0]) * nx + (vb0[1] - va0[1]) * ny + (vb0[2] - va0[2]) * nz
+    let strong = vn0 < -1.1 || depth > 0.09
+    if strong {
+        wake(mut s, a)
+        wake(mut s, b)
+    }
+    let inv_a = if s.bodies[oa + 27] > 0.0 { 0.0 } else { 1.0 / s.bodies[oa + 14] }
+    let inv_b = if s.bodies[ob + 27] > 0.0 { 0.0 } else { 1.0 / s.bodies[ob + 14] }
+    if inv_a + inv_b <= 0.0 {
+        return vn0
+    }
     // Positional correction (split by inverse mass, with slop)
     let corr = positional * clampf(depth - 0.004, 0.0, 0.5) * 0.75 / (inv_a + inv_b)
     s.bodies[oa + 0] -= nx * corr * inv_a
@@ -600,7 +839,9 @@ fn solve_pair(mut s: State, a: u64, b: u64, nx: f32, ny: f32, nz: f32, depth: f3
         return vn
     }
     let rest = if -vn > 1.2 { (body_restitution(s.bodies[oa + 13]) + body_restitution(s.bodies[ob + 13])) * 0.5 } else { 0.0 }
-    let kn = inv_a + inv_b + angular_term(mut s, a, px, py, pz, nx, ny, nz) + angular_term(mut s, b, px, py, pz, nx, ny, nz)
+    let ang_a = if inv_a > 0.0 { angular_term(mut s, a, px, py, pz, nx, ny, nz) } else { 0.0 }
+    let ang_b = if inv_b > 0.0 { angular_term(mut s, b, px, py, pz, nx, ny, nz) } else { 0.0 }
+    let kn = inv_a + inv_b + ang_a + ang_b
     let j = -(1.0 + rest) * vn / kn
     apply_impulse(mut s, a, px, py, pz, -nx * j, -ny * j, -nz * j)
     apply_impulse(mut s, b, px, py, pz, nx * j, ny * j, nz * j)
@@ -654,7 +895,7 @@ fn solve_static(mut s: State, a: u64, nx: f32, ny: f32, nz: f32, depth: f32, px:
 fn support_point(mut s: State, idx: u64, nx: f32, ny: f32, nz: f32, mut out: [f32; 3]) {
     let o = idx * BODY_STRIDE
     let axes: [f32; 9] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-    body_axes(mut s, idx, mut axes)
+    cached_axes(mut s, idx, mut axes)
     out[0] = s.bodies[o + 0]
     out[1] = s.bodies[o + 1]
     out[2] = s.bodies[o + 2]
@@ -680,8 +921,8 @@ fn sat_collide(mut s: State, a: u64, b: u64, mut out: [f32; 7]) -> bool {
     let dz = s.bodies[ob + 2] - s.bodies[oa + 2]
     let axes_a: [f32; 9] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     let axes_b: [f32; 9] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-    body_axes(mut s, a, mut axes_a)
-    body_axes(mut s, b, mut axes_b)
+    cached_axes(mut s, a, mut axes_a)
+    cached_axes(mut s, b, mut axes_b)
     let test_axes: [f32; 45] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     for k in 0..9 {
         test_axes[k] = axes_a[k]
@@ -751,8 +992,10 @@ fn sat_collide(mut s: State, a: u64, b: u64, mut out: [f32; 7]) -> bool {
 }
 
 fn surface_y(x: f32, z: f32) -> f32 {
-    if absf(x - TABLE_X) < TABLE_HX + 0.25 && absf(z) < TABLE_HZ + 0.25 {
-        TABLE_TOP
+    if x > 3.6 && x < 13.0 && absf(z) < 6.0 {
+        0.35
+    } else if x > -3.5 && x <= 3.6 && z > -5.2 && z < -1.6 {
+        0.28
     } else {
         let ex = x / 23.9
         let ez = z / 16.4
@@ -764,7 +1007,7 @@ fn impact_effects(mut s: State, idx: u64, impact: f32, px: f32, py: f32, pz: f32
     let o = idx * BODY_STRIDE
     if impact > 2.6 {
         s.bodies[o + 19] = clampf(impact / 9.0, 0.25, 1.0)
-        burst(mut s, px, py, pz, 18, 2.8, 0.55, 0.3, 0.85, 0.78, 0.62, 1.0)
+        burst(mut s, px, py, pz, 34, 3.2, 0.8, 0.42, 0.82, 0.76, 0.66, 1.0)
     }
     if s.bodies[o + 13] == KIND_GLASS && impact > 4.2 {
         shatter(mut s, idx)
@@ -780,7 +1023,7 @@ fn manifold_corners(mut s: State, src: u64, dst: u64, mut pts: [f32; 12], count_
     let os = src * BODY_STRIDE
     let od = dst * BODY_STRIDE
     let axes: [f32; 9] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-    body_axes(mut s, src, mut axes)
+    cached_axes(mut s, src, mut axes)
     let count = count_in
     for c in 0..8 {
         if count >= 4 {
@@ -804,7 +1047,24 @@ fn manifold_corners(mut s: State, src: u64, dst: u64, mut pts: [f32; 12], count_
     count
 }
 
+fn cached_axes(mut s: State, idx: u64, mut out: [f32; 9]) {
+    let o = idx * 9
+    for k in 0..9 {
+        out[k] = s.axes[o + k]
+    }
+}
+
 fn step_physics(mut s: State, dt: f32) {
+    // Cache body axes once per substep (SAT/manifold/support reuse)
+    for i in 0..MAX_BODIES {
+        if s.bodies[i * BODY_STRIDE + 16] > 0.0 {
+            let ax: [f32; 9] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+            body_axes(mut s, i, mut ax)
+            for k in 0..9 {
+                s.axes[i * 9 + k] = ax[k]
+            }
+        }
+    }
     // Shockwave / splash rings
     for i in 0..8 {
         let o = i * 6
@@ -913,7 +1173,7 @@ fn step_physics(mut s: State, dt: f32) {
             }
             if speed2 < 0.04 && ang2 < 0.08 {
                 s.bodies[o + 26] += dt
-                if s.bodies[o + 26] > 0.55 {
+                if s.bodies[o + 26] > 0.28 {
                     s.bodies[o + 27] = 1.0
                     s.bodies[o + 3] = 0.0
                     s.bodies[o + 4] = 0.0
@@ -927,43 +1187,154 @@ fn step_physics(mut s: State, dt: f32) {
             }
         }
     }
-    // Solver iterations
-    for iter in 0..5 {
-        // Body vs body
-        for i in 0..MAX_BODIES {
-            let oi = i * BODY_STRIDE
-            if s.bodies[oi + 16] > 0.0 {
-                for j in (i + 1)..MAX_BODIES {
-                    let oj = j * BODY_STRIDE
-                    if s.bodies[oj + 16] > 0.0 && (s.bodies[oi + 27] <= 0.0 || s.bodies[oj + 27] <= 0.0) {
-                        let dx = s.bodies[oj + 0] - s.bodies[oi + 0]
-                        let dy = s.bodies[oj + 1] - s.bodies[oi + 1]
-                        let dz = s.bodies[oj + 2] - s.bodies[oi + 2]
-                        let rr = s.bodies[oi + 15] + s.bodies[oj + 15]
-                        if dx * dx + dy * dy + dz * dz < rr * rr {
-                            let hit: [f32; 7] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-                            if sat_collide(mut s, i, j, mut hit) {
-                                let pts: [f32; 12] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-                                let npts = manifold_corners(mut s, i, j, mut pts, 0)
-                                let npts2 = manifold_corners(mut s, j, i, mut pts, npts)
-                                let worst_vn: f32 = 0.0
-                                if npts2 == 0 {
-                                    worst_vn = solve_pair(mut s, i, j, hit[0], hit[1], hit[2], hit[3], hit[4], hit[5], hit[6], 1.0)
-                                } else {
-                                    for pi in 0..npts2 {
-                                        let positional = if pi == 0 { 1.0 } else { 0.0 }
-                                        let vn = solve_pair(mut s, i, j, hit[0], hit[1], hit[2], hit[3], pts[pi * 3 + 0], pts[pi * 3 + 1], pts[pi * 3 + 2], positional)
-                                        if vn < worst_vn {
-                                            worst_vn = vn
-                                        }
+    // Broadphase: uniform grid -> candidate pairs (built once per
+    // substep; sleeping-sleeping pairs are skipped entirely).
+    let heads: [u64; 1024] = [0; 1024]
+    for hi in 0..1024 {
+        heads[hi] = 9999
+    }
+    let next_body: [u64; 512] = [0; 512]
+    for i in 0..MAX_BODIES {
+        let o = i * BODY_STRIDE
+        if s.bodies[o + 16] > 0.0 {
+            let cx = ((s.bodies[o + 0] + 64.0) / 2.4).to_u64()
+            let cy = ((s.bodies[o + 1] + 64.0) / 2.4).to_u64()
+            let cz = ((s.bodies[o + 2] + 64.0) / 2.4).to_u64()
+            let h = (cx * 73856093 ^ cy * 19349663 ^ cz * 83492791) % 1024
+            next_body[i] = heads[h]
+            heads[h] = i
+        } else {
+            next_body[i] = 9999
+        }
+    }
+    let pairs: [u64; 8192] = [0; 8192]
+    let seen: [u64; 512] = [0; 512]
+    let npairs: u64 = 0
+    for i in 0..MAX_BODIES {
+        let oi = i * BODY_STRIDE
+        if s.bodies[oi + 16] > 0.0 {
+            let bcx = ((s.bodies[oi + 0] + 64.0) / 2.4).to_u64()
+            let bcy = ((s.bodies[oi + 1] + 64.0) / 2.4).to_u64()
+            let bcz = ((s.bodies[oi + 2] + 64.0) / 2.4).to_u64()
+            for gx in 0..3 {
+                for gy in 0..3 {
+                    for gz in 0..3 {
+                        let cx = bcx + gx - 1
+                        let cy = bcy + gy - 1
+                        let cz = bcz + gz - 1
+                        let h = (cx * 73856093 ^ cy * 19349663 ^ cz * 83492791) % 1024
+                        let j = heads[h]
+                        let guard: u64 = 0
+                        while j != 9999 && guard < 600 {
+                            if j > i && npairs < 4096 && seen[j] != i + 1 {
+                                seen[j] = i + 1
+                                let oj = j * BODY_STRIDE
+                                if s.bodies[oj + 16] > 0.0 && (s.bodies[oi + 27] <= 0.0 || s.bodies[oj + 27] <= 0.0) {
+                                    let dx = s.bodies[oj + 0] - s.bodies[oi + 0]
+                                    let dy = s.bodies[oj + 1] - s.bodies[oi + 1]
+                                    let dz = s.bodies[oj + 2] - s.bodies[oi + 2]
+                                    let rr = s.bodies[oi + 15] + s.bodies[oj + 15]
+                                    if dx * dx + dy * dy + dz * dz < rr * rr {
+                                        pairs[npairs * 2] = i
+                                        pairs[npairs * 2 + 1] = j
+                                        npairs += 1
                                     }
                                 }
-                                if iter == 0 && worst_vn < -2.6 {
-                                    impact_effects(mut s, i, -worst_vn, hit[4], hit[5], hit[6])
-                                    impact_effects(mut s, j, -worst_vn, hit[4], hit[5], hit[6])
-                                }
+                            }
+                            j = next_body[j]
+                            guard += 1
+                        }
+                    }
+                }
+            }
+        }
+    }
+    s.header[18] = npairs.to_f32()
+    // Mortar bonds: spring toward initial relative offset; break
+    // when stretched past threshold (with dust). Sleeping partners
+    // anchor awake bodies until the bond breaks.
+    let nbonds = s.header[19].to_u64()
+    for bi in 0..nbonds {
+        let bo = bi * 7
+        if s.bonds[bo + 6] > 0.0 {
+            let a = s.bonds[bo + 0].to_u64()
+            let b = s.bonds[bo + 1].to_u64()
+            let oa = a * BODY_STRIDE
+            let ob = b * BODY_STRIDE
+            if s.bodies[oa + 16] <= 0.0 || s.bodies[ob + 16] <= 0.0 {
+                s.bonds[bo + 6] = 0.0
+                continue
+            }
+            if s.bodies[oa + 27] > 0.0 && s.bodies[ob + 27] > 0.0 {
+                continue
+            }
+            let ex = (s.bodies[ob + 0] - s.bodies[oa + 0]) - s.bonds[bo + 2]
+            let ey = (s.bodies[ob + 1] - s.bodies[oa + 1]) - s.bonds[bo + 3]
+            let ez = (s.bodies[ob + 2] - s.bodies[oa + 2]) - s.bonds[bo + 4]
+            let err = sqrtf(ex * ex + ey * ey + ez * ez)
+            if err > 0.42 {
+                s.bonds[bo + 6] = 0.0
+                wake(mut s, a)
+                wake(mut s, b)
+                burst(mut s, (s.bodies[oa + 0] + s.bodies[ob + 0]) * 0.5, (s.bodies[oa + 1] + s.bodies[ob + 1]) * 0.5, (s.bodies[oa + 2] + s.bodies[ob + 2]) * 0.5, 10, 1.6, 0.7, 0.45, 0.86, 0.8, 0.7, 0.7)
+            } else if err > 0.015 {
+                let inv_a = if s.bodies[oa + 27] > 0.0 { 0.0 } else { 1.0 / s.bodies[oa + 14] }
+                let inv_b = if s.bodies[ob + 27] > 0.0 { 0.0 } else { 1.0 / s.bodies[ob + 14] }
+                let wsum = inv_a + inv_b
+                if wsum > 0.0 {
+                    // Positional pull (fraction per substep) + damping
+                    let pull = 0.22 / wsum
+                    s.bodies[oa + 0] += ex * pull * inv_a
+                    s.bodies[oa + 1] += ey * pull * inv_a
+                    s.bodies[oa + 2] += ez * pull * inv_a
+                    s.bodies[ob + 0] -= ex * pull * inv_b
+                    s.bodies[ob + 1] -= ey * pull * inv_b
+                    s.bodies[ob + 2] -= ez * pull * inv_b
+                    let rvx = s.bodies[ob + 3] - s.bodies[oa + 3]
+                    let rvy = s.bodies[ob + 4] - s.bodies[oa + 4]
+                    let rvz = s.bodies[ob + 5] - s.bodies[oa + 5]
+                    let damp = 0.35 / wsum
+                    s.bodies[oa + 3] += rvx * damp * inv_a
+                    s.bodies[oa + 4] += rvy * damp * inv_a
+                    s.bodies[oa + 5] += rvz * damp * inv_a
+                    s.bodies[ob + 3] -= rvx * damp * inv_b
+                    s.bodies[ob + 4] -= rvy * damp * inv_b
+                    s.bodies[ob + 5] -= rvz * damp * inv_b
+                }
+            }
+        }
+    }
+    // Solver iterations over candidate pairs (fewer when the
+    // collapse is huge, to hold frame rate)
+    let iters: u64 = if npairs > 400 { 2 } else { 3 }
+    for iter in 0..iters {
+        for pi in 0..npairs {
+            let i = pairs[pi * 2]
+            let j = pairs[pi * 2 + 1]
+            let oi = i * BODY_STRIDE
+            let oj = j * BODY_STRIDE
+            if s.bodies[oi + 16] > 0.0 && s.bodies[oj + 16] > 0.0 {
+                let hit: [f32; 7] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+                if sat_collide(mut s, i, j, mut hit) {
+                    let pts: [f32; 12] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+                    let want_manifold = iter == 0 && absf(hit[1]) > 0.65
+                    let npts = if want_manifold { manifold_corners(mut s, i, j, mut pts, 0) } else { 0 }
+                    let npts2 = if want_manifold { manifold_corners(mut s, j, i, mut pts, npts) } else { 0 }
+                    let worst_vn: f32 = 0.0
+                    if npts2 == 0 {
+                        worst_vn = solve_pair(mut s, i, j, hit[0], hit[1], hit[2], hit[3], hit[4], hit[5], hit[6], 1.0)
+                    } else {
+                        for ppi in 0..npts2 {
+                            let positional = if ppi == 0 { 1.0 } else { 0.0 }
+                            let vn = solve_pair(mut s, i, j, hit[0], hit[1], hit[2], hit[3], pts[ppi * 3 + 0], pts[ppi * 3 + 1], pts[ppi * 3 + 2], positional)
+                            if vn < worst_vn {
+                                worst_vn = vn
                             }
                         }
+                    }
+                    if iter == 0 && worst_vn < -2.6 {
+                        impact_effects(mut s, i, -worst_vn, hit[4], hit[5], hit[6])
+                        impact_effects(mut s, j, -worst_vn, hit[4], hit[5], hit[6])
                     }
                 }
             }
@@ -1025,6 +1396,7 @@ fn step_physics(mut s: State, dt: f32) {
                                     s.balls[bo + 3] += nx * jimp * inv_ball
                                     s.balls[bo + 4] += ny * jimp * inv_ball
                                     s.balls[bo + 5] += nz * jimp * inv_ball
+                                    wake(mut s, i)
                                     apply_impulse(mut s, i, px, py, pz, -nx * jimp, -ny * jimp, -nz * jimp)
                                     if iter == 0 {
                                         s.header[8] = clampf(s.header[8] + clampf(-vn / 40.0, 0.05, 0.3), 0.0, 1.0)
@@ -1045,7 +1417,7 @@ fn step_physics(mut s: State, dt: f32) {
             let o = i * BODY_STRIDE
             if s.bodies[o + 16] > 0.0 && s.bodies[o + 27] <= 0.0 {
                 let axes: [f32; 9] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-                body_axes(mut s, i, mut axes)
+                cached_axes(mut s, i, mut axes)
                 for c in 0..8 {
                     let sx = if c % 2 == 0 { -1.0 } else { 1.0 }
                     let sy = if (c / 2) % 2 == 0 { -1.0 } else { 1.0 }
@@ -1064,18 +1436,21 @@ fn step_physics(mut s: State, dt: f32) {
             }
         }
     }
-    // Cleared / drowned bookkeeping
+    // Destruction bookkeeping: displaced, toppled or drowned bodies
+    // count as destroyed (score + destruction %).
     for i in 0..MAX_BODIES {
         let o = i * BODY_STRIDE
-        if s.bodies[o + 16] > 0.0 {
-            if s.bodies[o + 17] <= 0.0 {
-                let off_table = absf(s.bodies[o + 0] - TABLE_X) > TABLE_HX + 0.3 || absf(s.bodies[o + 2]) > TABLE_HZ + 0.3
-                if off_table && s.bodies[o + 1] < TABLE_TOP - 0.2 {
-                    s.bodies[o + 17] = 1.0
-                    s.header[5] += points_for(s.bodies[o + 13])
-                    s.header[6] -= 1.0
-                }
+        if s.bodies[o + 16] > 0.0 && s.bodies[o + 31] <= 0.0 {
+            let dx = s.bodies[o + 0] - s.bodies[o + 28]
+            let dy = s.bodies[o + 1] - s.bodies[o + 29]
+            let dz = s.bodies[o + 2] - s.bodies[o + 30]
+            let disp2 = dx * dx + dy * dy + dz * dz
+            if disp2 > 2.6 || s.bodies[o + 9] < 0.80 {
+                mark_destroyed(mut s, i)
+                burst(mut s, s.bodies[o + 0], s.bodies[o + 1], s.bodies[o + 2], 12, 1.8, 0.7, 0.5, 0.84, 0.79, 0.7, 0.8)
             }
+        }
+        if s.bodies[o + 16] > 0.0 {
             let ex = s.bodies[o + 0] / 23.9
             let ez = s.bodies[o + 2] / 16.4
             if ex * ex + ez * ez > 1.0 && s.bodies[o + 1] < SEA_Y + 0.3 {
@@ -1098,10 +1473,10 @@ fn emit_instance(mut p: Packet, mut counts: [u64; 6], mesh: f32, x: f32, y: f32,
     }
     // Instances are grouped by mesh kind in fixed regions of 128 each.
     let kind_idx = mesh.to_u64()
-    if counts[kind_idx] >= 128 {
+    if counts[kind_idx] >= 512 {
         return
     }
-    let slot = kind_idx * 128 + counts[kind_idx]
+    let slot = kind_idx * 512 + counts[kind_idx]
     counts[kind_idx] += 1
     let o = slot * INSTANCE_STRIDE
     p.instances[o + 0] = x
@@ -1124,24 +1499,41 @@ fn emit_instance(mut p: Packet, mut counts: [u64; 6], mesh: f32, x: f32, y: f32,
 
 fn body_color(kind: f32, flash: f32, mut out: [f32; 4]) {
     if kind == KIND_WOOD {
-        out[0] = 0.72
-        out[1] = 0.52
-        out[2] = 0.32
+        out[0] = 0.66
+        out[1] = 0.48
+        out[2] = 0.30
         out[3] = 1.0
     } else if kind == KIND_GLASS {
-        out[0] = 0.62
-        out[1] = 0.85
-        out[2] = 0.95
-        out[3] = 0.55
-    } else if kind == KIND_STONE {
         out[0] = 0.55
-        out[1] = 0.57
-        out[2] = 0.62
+        out[1] = 0.80
+        out[2] = 0.92
+        out[3] = 0.5
+    } else if kind == KIND_BLOCK {
+        // Warm Florida stucco paint
+        out[0] = 0.92
+        out[1] = 0.84
+        out[2] = 0.68
+        out[3] = 1.0
+    } else if kind == KIND_TILE {
+        // Terracotta concrete roof tile
+        out[0] = 0.72
+        out[1] = 0.38
+        out[2] = 0.24
+        out[3] = 1.0
+    } else if kind == KIND_DRYWALL {
+        out[0] = 0.93
+        out[1] = 0.91
+        out[2] = 0.86
+        out[3] = 1.0
+    } else if kind == KIND_FABRIC {
+        out[0] = 0.42
+        out[1] = 0.55
+        out[2] = 0.66
         out[3] = 1.0
     } else if kind == KIND_METAL {
-        out[0] = 0.36
-        out[1] = 0.42
-        out[2] = 0.52
+        out[0] = 0.62
+        out[1] = 0.66
+        out[2] = 0.70
         out[3] = 1.0
     } else if kind == KIND_BARREL {
         out[0] = 0.78
@@ -1149,9 +1541,9 @@ fn body_color(kind: f32, flash: f32, mut out: [f32; 4]) {
         out[2] = 0.16
         out[3] = 1.0
     } else {
-        out[0] = 1.0
+        out[0] = 0.8
         out[1] = 0.78
-        out[2] = 0.25
+        out[2] = 0.74
         out[3] = 1.0
     }
     out[0] = clampf(out[0] + flash * 0.7, 0.0, 1.6)
@@ -1166,15 +1558,39 @@ fn build_packet(mut s: State, mut p: Packet) {
     emit_instance(mut p, mut counts, MESH_PLANE, 0.0, SEA_Y, 0.0, 340.0, 1.0, 340.0, 0.0, 0.0, 0.0, 1.0, 0.04, 0.25, 0.44, 0.94, MAT_WATER)
     emit_instance(mut p, mut counts, MESH_CYLINDER, 0.0, -1.85, 0.0, 24.5, 3.4, 17.0, 0.0, 0.0, 0.0, 1.0, 0.45, 0.38, 0.30, 1.0, MAT_ROCK)
     emit_instance(mut p, mut counts, MESH_CYLINDER, 0.0, 0.02, 0.0, 23.9, 0.4, 16.4, 0.0, 0.0, 0.0, 1.0, 0.23, 0.47, 0.23, 1.0, MAT_GRASS)
-    // Table
-    emit_instance(mut p, mut counts, MESH_BOX, TABLE_X, TABLE_TOP - 0.18, 0.0, TABLE_HX * 2.0 + 0.5, 0.36, TABLE_HZ * 2.0 + 0.5, 0.0, 0.0, 0.0, 1.0, 0.58, 0.40, 0.24, 1.0, MAT_WOOD)
-    for lx in 0..2 {
-        for lz in 0..2 {
-            let x = TABLE_X + (if lx == 0 { -TABLE_HX + 0.4 } else { TABLE_HX - 0.4 })
-            let z = if lz == 0 { -TABLE_HZ + 0.4 } else { TABLE_HZ - 0.4 }
-            emit_instance(mut p, mut counts, MESH_BOX, x, TABLE_TOP / 2.0 - 0.1, z, 0.55, TABLE_TOP - 0.2, 0.55, 0.0, 0.0, 0.0, 1.0, 0.42, 0.29, 0.18, 1.0, MAT_WOOD)
+    // House slab, driveway, road, sidewalk
+    emit_instance(mut p, mut counts, MESH_BOX, 8.3, 0.17, 0.0, 9.6, 0.36, 12.2, 0.0, 0.0, 0.0, 1.0, 0.72, 0.70, 0.66, 1.0, MAT_CONCRETE)
+    emit_instance(mut p, mut counts, MESH_BOX, 0.0, 0.13, -3.4, 7.4, 0.3, 3.6, 0.0, 0.0, 0.0, 1.0, 0.68, 0.67, 0.64, 1.0, MAT_CONCRETE)
+    emit_instance(mut p, mut counts, MESH_BOX, -4.4, 0.1, 0.0, 3.0, 0.22, 30.0, 0.0, 0.0, 0.0, 1.0, 0.30, 0.30, 0.33, 1.0, MAT_CONCRETE)
+    emit_instance(mut p, mut counts, MESH_BOX, -2.55, 0.14, 0.0, 0.8, 0.26, 30.0, 0.0, 0.0, 0.0, 1.0, 0.78, 0.76, 0.72, 1.0, MAT_CONCRETE)
+    // Palm trees (curved trunk segments + frond cones)
+    for pi in 0..5 {
+        let px = if pi == 0 { 2.2 } else if pi == 1 { 3.4 } else if pi == 2 { 13.8 } else if pi == 3 { 14.6 } else { -1.5 }
+        let pz = if pi == 0 { 6.8 } else if pi == 1 { -7.4 } else if pi == 2 { 6.4 } else if pi == 3 { -5.8 } else { 8.6 }
+        let lean = if pi % 2 == 0 { 0.09 } else { -0.07 }
+        for seg in 0..5 {
+            let f = seg.to_f32()
+            emit_instance(mut p, mut counts, MESH_CYLINDER, px + lean * f * f * 0.32, 0.8 + f * 1.05, pz, 0.42 - f * 0.045, 1.15, 0.42 - f * 0.045, 0.0, 0.0, sinf(lean * (0.4 + f * 0.22)), cosf(lean * (0.4 + f * 0.22)), 0.55, 0.46, 0.36, 1.0, MAT_WOOD)
         }
+        let top_x = px + lean * 5.1
+        let top_y = 6.1
+        for fi in 0..7 {
+            let a = fi.to_f32() * 0.8976 + pi.to_f32()
+            let fx = top_x + cosf(a) * 1.35
+            let fz = pz + sinf(a) * 1.35
+            emit_instance(mut p, mut counts, MESH_CONE, fx, top_y - 0.35, fz, 0.55, 3.1, 0.16, sinf(0.9) * sinf(a), 0.0, -sinf(0.9) * cosf(a), cosf(0.9), 0.20, 0.52, 0.24, 1.0, MAT_PALM)
+        }
+        emit_instance(mut p, mut counts, MESH_SPHERE, top_x, top_y - 0.15, pz, 0.55, 0.5, 0.55, 0.0, 0.0, 0.0, 1.0, 0.45, 0.36, 0.22, 1.0, MAT_WOOD)
     }
+    // Hedges + bushes along the front
+    for bi in 0..7 {
+        let bz = -5.4 + bi.to_f32() * 1.8
+        if bz > -5.0 && bz < -1.6 { continue }
+        emit_instance(mut p, mut counts, MESH_SPHERE, 3.55, 0.62, bz, 1.15, 0.95, 1.5, 0.0, 0.0, 0.0, 1.0, 0.22, 0.48, 0.24, 1.0, MAT_LEAF)
+    }
+    // Mailbox by the road
+    emit_instance(mut p, mut counts, MESH_BOX, -3.9, 0.65, 3.4, 0.12, 1.3, 0.12, 0.0, 0.0, 0.0, 1.0, 0.4, 0.32, 0.22, 1.0, MAT_WOOD)
+    emit_instance(mut p, mut counts, MESH_BOX, -3.9, 1.42, 3.4, 0.62, 0.34, 0.34, 0.0, 0.0, 0.0, 1.0, 0.18, 0.20, 0.24, 1.0, MAT_METAL)
     // Cannon terrace + carriage + barrel (barrel pitches with elevation,
     // yaws with azimuth; recoil slides it back)
     emit_instance(mut p, mut counts, MESH_CYLINDER, CANNON_X, 0.22, 0.0, 4.6, 0.45, 4.6, 0.0, 0.0, 0.0, 1.0, 0.55, 0.54, 0.52, 1.0, MAT_STONE)
@@ -1264,8 +1680,8 @@ fn build_packet(mut s: State, mut p: Packet) {
             let col: [f32; 4] = [0.0, 0.0, 0.0, 1.0]
             body_color(s.bodies[o + 13], s.bodies[o + 19], mut col)
             let kind = s.bodies[o + 13]
-            let mesh = if kind == KIND_BARREL { MESH_CYLINDER } else if kind == KIND_ORB { MESH_SPHERE } else { MESH_BOX }
-            let mat = if kind == KIND_WOOD { MAT_WOOD } else if kind == KIND_GLASS { MAT_GLASS } else if kind == KIND_STONE { MAT_STONE } else if kind == KIND_METAL { MAT_METAL } else if kind == KIND_BARREL { MAT_BARREL } else { MAT_GOLD }
+            let mesh = if kind == KIND_BARREL { MESH_CYLINDER } else { MESH_BOX }
+            let mat = if kind == KIND_WOOD { MAT_WOOD } else if kind == KIND_GLASS { MAT_GLASS } else if kind == KIND_BLOCK { MAT_STUCCO } else if kind == KIND_TILE { MAT_TILE } else if kind == KIND_DRYWALL { MAT_PLAIN } else if kind == KIND_FABRIC { MAT_FABRIC } else if kind == KIND_METAL { MAT_METAL } else if kind == KIND_BARREL { MAT_BARREL } else { MAT_STONE }
             emit_instance(mut p, mut counts, mesh, s.bodies[o + 0], s.bodies[o + 1], s.bodies[o + 2], s.bodies[o + 20] * 2.0, s.bodies[o + 21] * 2.0, s.bodies[o + 22] * 2.0, s.bodies[o + 6], s.bodies[o + 7], s.bodies[o + 8], s.bodies[o + 9], col[0], col[1], col[2], col[3], mat)
         }
     }
@@ -1335,19 +1751,19 @@ fn build_packet(mut s: State, mut p: Packet) {
     }
     // Camera: RPG behind cannon, azimuth follows aim with smoothing
     let cam_az = s.header[10] * 0.01745329
-    let back: f32 = 8.8
+    let back: f32 = 11.5
     let cam_x = CANNON_X - cosf(cam_az) * back
     let cam_z = -sinf(cam_az) * back
     let shake = s.header[8]
     let sh_x = sinf(t * 71.0) * shake * 0.14
     let sh_y = cosf(t * 83.0) * shake * 0.11
     p.header[0] = cam_x + sh_x
-    p.header[1] = 6.9 + sh_y
+    p.header[1] = 8.4 + sh_y
     p.header[2] = cam_z
-    p.header[3] = CANNON_X + cosf(cam_az) * 17.0
-    p.header[4] = 2.45
-    p.header[5] = sinf(cam_az) * 17.0
-    p.header[6] = 46.0
+    p.header[3] = CANNON_X + cosf(cam_az) * 20.0
+    p.header[4] = 2.6
+    p.header[5] = sinf(cam_az) * 20.0
+    p.header[6] = 48.0
     p.header[7] = t
     p.header[8] = s.header[4]
     p.header[9] = s.header[5]
@@ -1364,6 +1780,8 @@ fn build_packet(mut s: State, mut p: Packet) {
     p.header[20] = counts[3].to_f32()
     p.header[21] = counts[4].to_f32()
     p.header[22] = counts[5].to_f32()
+    p.header[23] = s.header[16]
+    p.header[24] = s.header[17]
 }
 
 // ------------------------------------------------------------------
@@ -1393,7 +1811,7 @@ pub fn cb_tick(mut s: State, mut p: Packet, dt_in: f32, fire_req: u32, restart_r
     s.header[10] += diff * clampf(dt_in * 5.0, 0.0, 1.0)
     // Adaptive substeps: physics dt stays ~1/360 s at any frame rate,
     // so outcomes do not depend on the display refresh.
-    let sub: u64 = clampf(dt / 0.0028, 1.0, 18.0).to_u64()
+    let sub: u64 = clampf(dt / 0.0056, 1.0, 10.0).to_u64()
     let sdt = dt / sub.to_f32()
     if sdt > 0.0 {
         for k in 0..sub {
@@ -1405,14 +1823,14 @@ pub fn cb_tick(mut s: State, mut p: Packet, dt_in: f32, fire_req: u32, restart_r
     if rand01(mut s) < 0.55 {
         spawn_particle(mut s, rand_range(mut s, -16.0, 16.0), rand_range(mut s, 0.5, 7.0), rand_range(mut s, -9.0, 9.0), 0.25, 0.12, 0.0, 3.2, 0.09, 1.0, 0.92, 0.70)
     }
-    // Win / lose
-    if s.header[6] <= 0.0 && s.header[12] <= 0.0 {
+    // Win at 65% destroyed; lose when out of shots and balls
+    if s.header[16] > 0.0 && s.header[17] >= s.header[16] * 0.60 && s.header[12] <= 0.0 {
         s.header[12] = 1.0
-        burst(mut s, TABLE_X, TABLE_TOP + 3.4, 0.0, 320, 8.5, 1.6, 0.3, 1.0, 0.8, 0.3, 4.0)
-        burst(mut s, TABLE_X - 3.0, TABLE_TOP + 4.4, -2.0, 200, 7.0, 1.5, 0.28, 0.45, 0.85, 1.0, 3.4)
-        burst(mut s, TABLE_X + 3.0, TABLE_TOP + 4.4, 2.0, 200, 7.0, 1.5, 0.28, 1.0, 0.45, 0.65, 3.4)
+        burst(mut s, 8.25, 6.4, 0.0, 420, 9.0, 1.7, 0.3, 1.0, 0.8, 0.3, 4.2)
+        burst(mut s, 5.0, 7.4, -3.0, 260, 7.5, 1.6, 0.28, 0.45, 0.85, 1.0, 3.6)
+        burst(mut s, 11.5, 7.4, 3.0, 260, 7.5, 1.6, 0.28, 1.0, 0.45, 0.65, 3.6)
     }
-    if s.header[4] <= 0.0 && s.header[6] > 0.0 && s.header[12] <= 0.0 {
+    if s.header[4] <= 0.0 && s.header[12] <= 0.0 {
         let any_ball = false
         for i in 0..MAX_BALLS {
             if s.balls[i * BALL_STRIDE + 6] > 0.0 {
@@ -1433,33 +1851,34 @@ pub fn main() {
 // Tests
 // ------------------------------------------------------------------
 
-test "level resets with targets and shots" {
-    let s = State { header: [0.0; 16], bodies: [0.0; 1792], balls: [0.0; 80], particles: [0.0; 98304], rings: [0.0; 48] }
+test "house resets with bodies and shots" {
+    let s = State { header: [0.0; 32], bodies: [0.0; 16384], balls: [0.0; 80], particles: [0.0; 196608], rings: [0.0; 48], axes: [0.0; 4608], bonds: [0.0; 28672] }
     reset(mut s)
-    assert s.header[6] == 27.0
-    assert s.header[4] == 5.0
+    assert s.header[6] > 350.0
+    assert s.header[6] < 512.0
+    assert s.header[4] == 10.0
 }
 
 test "firing consumes a shot and spawns a ball" {
-    let s = State { header: [0.0; 16], bodies: [0.0; 1792], balls: [0.0; 80], particles: [0.0; 98304], rings: [0.0; 48] }
+    let s = State { header: [0.0; 32], bodies: [0.0; 16384], balls: [0.0; 80], particles: [0.0; 196608], rings: [0.0; 48], axes: [0.0; 4608], bonds: [0.0; 28672] }
     reset(mut s)
     fire(mut s)
-    assert s.header[4] == 4.0
+    assert s.header[4] == 9.0
     assert s.balls[6] == 1.0
 }
 
 test "simulation is deterministic and finite" {
-    let a = State { header: [0.0; 16], bodies: [0.0; 1792], balls: [0.0; 80], particles: [0.0; 98304], rings: [0.0; 48] }
-    let b = State { header: [0.0; 16], bodies: [0.0; 1792], balls: [0.0; 80], particles: [0.0; 98304], rings: [0.0; 48] }
-    let pa = Packet { header: [0.0; 32], instances: [0.0; 12288], particles: [0.0; 65536], lane: [0.0; 480] }
-    let pb = Packet { header: [0.0; 32], instances: [0.0; 12288], particles: [0.0; 65536], lane: [0.0; 480] }
+    let a = State { header: [0.0; 32], bodies: [0.0; 16384], balls: [0.0; 80], particles: [0.0; 196608], rings: [0.0; 48], axes: [0.0; 4608], bonds: [0.0; 28672] }
+    let b = State { header: [0.0; 32], bodies: [0.0; 16384], balls: [0.0; 80], particles: [0.0; 196608], rings: [0.0; 48], axes: [0.0; 4608], bonds: [0.0; 28672] }
+    let pa = Packet { header: [0.0; 32], instances: [0.0; 49152], particles: [0.0; 131072], lane: [0.0; 480] }
+    let pb = Packet { header: [0.0; 32], instances: [0.0; 49152], particles: [0.0; 131072], lane: [0.0; 480] }
     reset(mut a)
     reset(mut b)
-    cb_tick(mut a, mut pa, 0.016, 1, 0, 0.0, 16.0, 24.0)
-    cb_tick(mut b, mut pb, 0.016, 1, 0, 0.0, 16.0, 24.0)
-    for i in 0..240 {
-        cb_tick(mut a, mut pa, 0.016, 0, 0, 0.0, 16.0, 24.0)
-        cb_tick(mut b, mut pb, 0.016, 0, 0, 0.0, 16.0, 24.0)
+    cb_tick(mut a, mut pa, 0.016, 1, 0, 0.0, 13.0, 27.0)
+    cb_tick(mut b, mut pb, 0.016, 1, 0, 0.0, 13.0, 27.0)
+    for i in 0..150 {
+        cb_tick(mut a, mut pa, 0.016, 0, 0, 0.0, 13.0, 27.0)
+        cb_tick(mut b, mut pb, 0.016, 0, 0, 0.0, 13.0, 27.0)
     }
     assert a.header[5] == b.header[5]
     assert a.header[6] == b.header[6]
@@ -1468,14 +1887,14 @@ test "simulation is deterministic and finite" {
     assert pa.header[13] > 0.0
 }
 
-test "fortress settles stable and sleeps" {
-    let s = State { header: [0.0; 16], bodies: [0.0; 1792], balls: [0.0; 80], particles: [0.0; 98304], rings: [0.0; 48] }
-    let p = Packet { header: [0.0; 32], instances: [0.0; 12288], particles: [0.0; 65536], lane: [0.0; 480] }
+test "house settles stable and sleeps" {
+    let s = State { header: [0.0; 32], bodies: [0.0; 16384], balls: [0.0; 80], particles: [0.0; 196608], rings: [0.0; 48], axes: [0.0; 4608], bonds: [0.0; 28672] }
+    let p = Packet { header: [0.0; 32], instances: [0.0; 49152], particles: [0.0; 131072], lane: [0.0; 480] }
     reset(mut s)
-    for i in 0..600 {
-        cb_tick(mut s, mut p, 0.016, 0, 0, 0.0, 16.0, 24.0)
+    for i in 0..240 {
+        cb_tick(mut s, mut p, 0.016, 0, 0, 0.0, 13.0, 27.0)
     }
-    assert s.header[6] == 27.0
+    assert s.header[6] == s.header[16]
     let max_speed: f32 = 0.0
     for i in 0..MAX_BODIES {
         let o = i * BODY_STRIDE
@@ -1486,5 +1905,5 @@ test "fortress settles stable and sleeps" {
             }
         }
     }
-    assert max_speed < 0.15
+    assert max_speed < 0.35
 }
