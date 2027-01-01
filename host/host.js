@@ -14,38 +14,147 @@ layout(location=2) in vec3 iPos;
 layout(location=3) in vec3 iScale;
 layout(location=4) in vec4 iQuat;
 layout(location=5) in vec4 iColor;
+layout(location=6) in float iMat;
 uniform mat4 uVP;
-out vec3 vNormal; out vec3 vWorld; out vec4 vColor;
+uniform mat4 uLightVP;
+uniform float uTime;
+out vec3 vNormal; out vec3 vWorld; out vec4 vColor; out vec3 vLocal;
+out float vMat; out vec4 vShadowPos;
 vec3 qrot(vec4 q, vec3 v) { return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
 void main() {
   vec3 local = aPos * iScale;
   vec3 world = iPos + qrot(iQuat, local);
+  if (iMat > 6.5 && iMat < 7.5) {
+    // Water: gentle vertex waves (plane grid geometry)
+    world.y += sin(world.x * 0.35 + uTime * 1.4) * 0.09
+             + cos(world.z * 0.42 + uTime * 1.1) * 0.07
+             + sin((world.x + world.z) * 0.16 + uTime * 0.7) * 0.06;
+  }
   vWorld = world;
+  vLocal = aPos;
+  vMat = iMat;
   vNormal = normalize(qrot(iQuat, aNormal / max(iScale, vec3(0.001))));
   vColor = iColor;
+  vShadowPos = uLightVP * vec4(world, 1.0);
   gl_Position = uVP * vec4(world, 1.0);
 }`;
 const MESH_FS = `#version 300 es
 precision highp float;
-in vec3 vNormal; in vec3 vWorld; in vec4 vColor;
+in vec3 vNormal; in vec3 vWorld; in vec4 vColor; in vec3 vLocal;
+in float vMat; in vec4 vShadowPos;
 uniform vec3 uCam; uniform float uTime;
+uniform sampler2D uShadowMap;
 out vec4 outColor;
+float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float noise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x),
+             mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
+}
+float shadowFactor() {
+  vec3 proj = vShadowPos.xyz / vShadowPos.w * 0.5 + 0.5;
+  if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0 || proj.z > 1.0) return 1.0;
+  float bias = 0.0012;
+  float sum = 0.0;
+  vec2 texel = vec2(1.0 / 2048.0);
+  for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) {
+    float depth = texture(uShadowMap, proj.xy + vec2(float(x), float(y)) * texel).r;
+    sum += (proj.z - bias > depth) ? 0.0 : 1.0;
+  }
+  return sum / 9.0;
+}
+vec3 aces(vec3 x) {
+  return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+}
 void main() {
+  vec3 base = vColor.rgb;
+  float alpha = vColor.a;
+  float rough = 0.85;
+  float metalness = 0.0;
   vec3 n = normalize(vNormal);
+  int mat = int(vMat + 0.5);
+  if (mat == 1) {            // wood: grain stripes + plank seams
+    float grain = sin((vLocal.x + vLocal.z) * 28.0 + noise(vWorld.xz * 3.0) * 4.0) * 0.5 + 0.5;
+    base *= 0.88 + grain * 0.20;
+    base *= 0.92 + noise(vWorld.xy * 6.0 + vWorld.z) * 0.16;
+  } else if (mat == 2) {     // stone: cellular noise + speckle
+    float c = noise(vWorld.xz * 2.4 + vWorld.y * 1.7);
+    base *= 0.78 + c * 0.42;
+    base *= 0.94 + hash(floor(vWorld.xz * 14.0) + floor(vWorld.yy * 14.0)) * 0.12;
+  } else if (mat == 3) {     // metal
+    rough = 0.32; metalness = 0.85;
+    base *= 0.92 + noise(vWorld.xy * 9.0) * 0.16;
+  } else if (mat == 4) {     // glass: fresnel sheen
+    rough = 0.08;
+    vec3 view0 = normalize(uCam - vWorld);
+    float fres = pow(1.0 - abs(dot(n, view0)), 2.0);
+    base = mix(base, vec3(1.0), fres * 0.75);
+    alpha = clamp(alpha + fres * 0.55, 0.0, 0.92);
+  } else if (mat == 5) {     // grass: layered speckle
+    float g = noise(vWorld.xz * 5.0) * 0.6 + noise(vWorld.xz * 17.0) * 0.4;
+    base *= 0.72 + g * 0.55;
+    base = mix(base, base * vec3(1.15, 1.05, 0.55), smoothstep(0.65, 0.95, noise(vWorld.xz * 1.3)));
+  } else if (mat == 6) {     // rock strata
+    float strata = sin(vWorld.y * 3.2 + noise(vWorld.xz * 1.8) * 3.0) * 0.5 + 0.5;
+    base *= 0.74 + strata * 0.34 + noise(vWorld.xz * 4.0) * 0.18;
+  } else if (mat == 7) {     // water: moving normal perturbation
+    rough = 0.12;
+    float w1 = sin(vWorld.x * 0.9 + uTime * 1.6) + sin(vWorld.z * 1.15 - uTime * 1.25);
+    float w2 = cos(vWorld.x * 0.55 - uTime * 0.9) + cos(vWorld.z * 0.75 + uTime * 1.05);
+    n = normalize(vec3(w1 * 0.055, 1.0, w2 * 0.055));
+    float sparkle = smoothstep(0.92, 1.0, noise(vWorld.xz * 3.2 + uTime * 0.7));
+    base += sparkle * 0.35;
+  } else if (mat == 8) {     // leaves
+    float l = noise(vWorld.xz * 7.0 + vWorld.y * 5.0);
+    base *= 0.70 + l * 0.60;
+  } else if (mat == 9) {     // TNT barrel: bands + warning stripe
+    rough = 0.55;
+    float band = smoothstep(0.06, 0.02, abs(abs(vLocal.y) - 0.32));
+    float stripe = smoothstep(0.05, 0.02, abs(vLocal.y));
+    base = mix(base, vec3(0.16, 0.15, 0.16), band * 0.85);
+    base = mix(base, vec3(0.98, 0.80, 0.25), stripe * 0.9);
+    base *= 0.9 + noise(vWorld.xy * 8.0) * 0.2;
+  } else if (mat == 10) {    // gold
+    rough = 0.22; metalness = 0.9;
+  }
   vec3 sun = normalize(vec3(-0.45, 0.85, 0.35));
   float diff = max(dot(n, sun), 0.0);
   vec3 view = normalize(uCam - vWorld);
   vec3 hv = normalize(sun + view);
-  float spec = pow(max(dot(n, hv), 0.0), 42.0) * 0.28;
-  float hemi = 0.38 + 0.30 * (n.y * 0.5 + 0.5);
-  vec3 col = vColor.rgb * (hemi + diff * 0.95) + spec;
-  // subtle procedural variation so flat colours read as materials
-  float grain = fract(sin(dot(floor(vWorld.xz * 3.0) + floor(vWorld.yy * 3.0), vec2(12.9898, 78.233))) * 43758.5453);
-  col *= 0.96 + grain * 0.07;
+  float specPow = mix(90.0, 10.0, rough);
+  float spec = pow(max(dot(n, hv), 0.0), specPow) * mix(0.06, 0.85, 1.0 - rough);
+  vec3 specCol = mix(vec3(1.0), base, metalness);
+  float hemi = 0.34 + 0.30 * (n.y * 0.5 + 0.5);
+  float shadow = (mat == 7) ? 1.0 : shadowFactor();
+  vec3 col = base * (hemi + diff * 1.05 * shadow) + specCol * spec * shadow;
+  // Warm bounce from below (sand/grass) + cool sky ambient
+  col += base * vec3(0.10, 0.08, 0.04) * clamp(-n.y, 0.0, 1.0);
   float dist = length(uCam - vWorld);
-  float fog = smoothstep(55.0, 150.0, dist);
-  col = mix(col, vec3(0.62, 0.76, 0.90), fog * 0.75);
-  outColor = vec4(col, vColor.a);
+  float fog = smoothstep(60.0, 190.0, dist);
+  col = mix(col, vec3(0.62, 0.76, 0.90), fog * 0.8);
+  outColor = vec4(aces(col * 1.12), alpha);
+}`;
+const DEPTH_VS = `#version 300 es
+layout(location=0) in vec3 aPos;
+layout(location=2) in vec3 iPos;
+layout(location=3) in vec3 iScale;
+layout(location=4) in vec4 iQuat;
+layout(location=6) in float iMat;
+uniform mat4 uLightVP;
+out float vMat;
+vec3 qrot(vec4 q, vec3 v) { return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
+void main() {
+  vMat = iMat;
+  vec3 world = iPos + qrot(iQuat, aPos * iScale);
+  gl_Position = uLightVP * vec4(world, 1.0);
+}`;
+const DEPTH_FS = `#version 300 es
+precision highp float; in float vMat; out vec4 outColor;
+void main() {
+  int mat = int(vMat + 0.5);
+  if (mat == 4 || mat == 7) discard;   // glass + water cast no shadow
+  outColor = vec4(gl_FragCoord.z, 0.0, 0.0, 1.0);
 }`;
 const SKY_VS = `#version 300 es
 layout(location=0) in vec2 aPos; out vec2 vUv;
@@ -58,6 +167,10 @@ void main() {
   vec3 low = vec3(0.98, 0.88, 0.72);
   vec3 col = vUv.y > 0.55 ? mix(mid, top, smoothstep(0.55, 1.0, vUv.y))
                            : mix(low, mid, smoothstep(0.18, 0.55, vUv.y));
+  // soft drifting cloud bands
+  float cl = sin(vUv.x * 9.0 + uTime * 0.02 + sin(vUv.y * 14.0) * 1.6)
+           * sin(vUv.y * 22.0 - uTime * 0.013);
+  col += vec3(0.10) * smoothstep(0.35, 0.95, cl) * smoothstep(0.35, 0.75, vUv.y);
   vec2 sunPos = vec2(0.72, 0.78);
   float d = length((vUv - sunPos) * vec2(1.6, 1.0));
   col += vec3(1.0, 0.85, 0.55) * (smoothstep(0.16, 0.0, d) * 0.55 + smoothstep(0.045, 0.0, d) * 0.9);
@@ -122,6 +235,7 @@ const meshProg = program(MESH_VS, MESH_FS);
 const skyProg = program(SKY_VS, SKY_FS);
 const pointsProg = program(POINTS_VS, POINTS_FS);
 const laneProg = program(LANE_VS, LANE_FS);
+const depthProg = program(DEPTH_VS, DEPTH_FS);
 
 // ---------------------------------------------------------------- geometry
 function boxGeometry() {
@@ -199,16 +313,62 @@ function makeMesh(geo) {
   gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(geo.idx), gl.STATIC_DRAW);
   return { vao, count: geo.idx.length };
 }
+function planeGeometry(seg = 72) {
+  const pos = [], nor = [], idx = [];
+  for (let r = 0; r <= seg; r++) for (let c = 0; c <= seg; c++) {
+    pos.push(c / seg - 0.5, 0, r / seg - 0.5); nor.push(0, 1, 0);
+  }
+  for (let r = 0; r < seg; r++) for (let c = 0; c < seg; c++) {
+    const a = r * (seg + 1) + c, b = a + seg + 1;
+    idx.push(a, b, a + 1, b, b + 1, a + 1);
+  }
+  return { pos, nor, idx };
+}
+function ringGeometry(seg = 56) {
+  const pos = [], nor = [], idx = [];
+  for (let i = 0; i <= seg; i++) {
+    const th = (i / seg) * Math.PI * 2, c = Math.cos(th), sn = Math.sin(th);
+    pos.push(c * 0.42, 0, sn * 0.42); nor.push(0, 1, 0);
+    pos.push(c * 0.5, 0, sn * 0.5); nor.push(0, 1, 0);
+  }
+  for (let i = 0; i < seg; i++) { const a = i * 2; idx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3); }
+  return { pos, nor, idx };
+}
 const meshes = [makeMesh(boxGeometry()), makeMesh(sphereGeometry()),
-                makeMesh(cylinderGeometry(22, false)), makeMesh(cylinderGeometry(18, true))];
+                makeMesh(cylinderGeometry(22, false)), makeMesh(cylinderGeometry(18, true)),
+                makeMesh(planeGeometry()), makeMesh(ringGeometry())];
+
+// Shadow map (single directional light, PCF in the mesh shader)
+const SHADOW_SIZE = 2048;
+const shadowTex = gl.createTexture();
+gl.bindTexture(gl.TEXTURE_2D, shadowTex);
+gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, SHADOW_SIZE, SHADOW_SIZE, 0,
+              gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+const shadowFbo = gl.createFramebuffer();
+gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFbo);
+gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, shadowTex, 0);
+gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+function ortho(l, r, b, t, n, f) {
+  return new Float32Array([2 / (r - l), 0, 0, 0, 0, 2 / (t - b), 0, 0, 0, 0, -2 / (f - n), 0,
+    -(r + l) / (r - l), -(t + b) / (t - b), -(f + n) / (f - n), 1]);
+}
+const SUN_DIR = [-0.45, 0.85, 0.35];
+const sunLen = Math.hypot(...SUN_DIR);
+const sunUnit = SUN_DIR.map((v) => v / sunLen);
+const lightVP = multiply(ortho(-34, 34, -34, 34, 5, 140),
+  lookAt(sunUnit.map((v) => v * 70), [0, 0, 0]));
 
 // Instance buffer: 4 regions x 128 instances x 16 floats (see main.blood)
 const instanceBuffer = gl.createBuffer();
 gl.bindBuffer(gl.ARRAY_BUFFER, instanceBuffer);
-gl.bufferData(gl.ARRAY_BUFFER, 512 * 16 * 4, gl.DYNAMIC_DRAW);
+gl.bufferData(gl.ARRAY_BUFFER, 768 * 16 * 4, gl.DYNAMIC_DRAW);
 const particleBuffer = gl.createBuffer();
 gl.bindBuffer(gl.ARRAY_BUFFER, particleBuffer);
-gl.bufferData(gl.ARRAY_BUFFER, 4096 * 8 * 4, gl.DYNAMIC_DRAW);
+gl.bufferData(gl.ARRAY_BUFFER, 8192 * 8 * 4, gl.DYNAMIC_DRAW);
 const laneBuffer = gl.createBuffer();
 gl.bindBuffer(gl.ARRAY_BUFFER, laneBuffer);
 gl.bufferData(gl.ARRAY_BUFFER, 160 * 3 * 4, gl.DYNAMIC_DRAW);
@@ -312,9 +472,9 @@ async function start() {
     fireQueued = 0; restartQueued = 0;
     const mem = e.memory.buffer;
     const header = new Float32Array(mem, packetPtr, 32);
-    const instances = new Float32Array(mem, packetPtr + 128, 512 * 16);
-    const particles = new Float32Array(mem, packetPtr + 128 + 8192 * 4, 4096 * 8);
-    const lane = new Float32Array(mem, packetPtr + 128 + 8192 * 4 + 32768 * 4, 160 * 3);
+    const instances = new Float32Array(mem, packetPtr + 128, 768 * 16);
+    const particles = new Float32Array(mem, packetPtr + 128 + 12288 * 4, 8192 * 8);
+    const lane = new Float32Array(mem, packetPtr + 128 + 12288 * 4 + 65536 * 4, 160 * 3);
     const cam = [header[0], header[1], header[2]];
     const target = [header[3], header[4], header[5]];
     const aspect = canvas.width / Math.max(canvas.height, 1);
@@ -328,27 +488,56 @@ async function start() {
     gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-    gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
-    gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    gl.useProgram(meshProg);
-    gl.uniformMatrix4fv(gl.getUniformLocation(meshProg, 'uVP'), false, vp);
-    gl.uniform3fv(gl.getUniformLocation(meshProg, 'uCam'), cam);
-    gl.uniform1f(gl.getUniformLocation(meshProg, 'uTime'), header[7]);
+    // Shadow pass
     gl.bindBuffer(gl.ARRAY_BUFFER, instanceBuffer);
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, instances);
-    const counts = [header[17], header[18], header[19], header[20]];
+    const counts = [header[17], header[18], header[19], header[20], header[21], header[22]];
+    gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFbo);
+    gl.viewport(0, 0, SHADOW_SIZE, SHADOW_SIZE);
+    gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
+    gl.disable(gl.BLEND);
+    gl.clear(gl.DEPTH_BUFFER_BIT);
+    gl.useProgram(depthProg);
+    gl.uniformMatrix4fv(gl.getUniformLocation(depthProg, 'uLightVP'), false, lightVP);
     for (let kind = 0; kind < 4; kind++) {
       if (counts[kind] <= 0) continue;
       gl.bindVertexArray(meshes[kind].vao);
       gl.bindBuffer(gl.ARRAY_BUFFER, instanceBuffer);
       const base = kind * 128 * 16 * 4, stride = 16 * 4;
-      const attribs = [[2, 3, 0], [3, 3, 12], [4, 4, 24], [5, 4, 40]];
-      for (const [loc, size, off] of attribs) {
+      for (const [loc, size, off] of [[2, 3, 0], [3, 3, 12], [4, 4, 24], [6, 1, 60]]) {
         gl.enableVertexAttribArray(loc);
         gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride, base + off);
         gl.vertexAttribDivisor(loc, 1);
       }
       gl.drawElementsInstanced(gl.TRIANGLES, meshes[kind].count, gl.UNSIGNED_INT, 0, counts[kind]);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    resize();
+
+    gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
+    gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.useProgram(meshProg);
+    gl.uniformMatrix4fv(gl.getUniformLocation(meshProg, 'uVP'), false, vp);
+    gl.uniformMatrix4fv(gl.getUniformLocation(meshProg, 'uLightVP'), false, lightVP);
+    gl.uniform3fv(gl.getUniformLocation(meshProg, 'uCam'), cam);
+    gl.uniform1f(gl.getUniformLocation(meshProg, 'uTime'), header[7]);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, shadowTex);
+    gl.uniform1i(gl.getUniformLocation(meshProg, 'uShadowMap'), 0);
+    for (let kind = 0; kind < 6; kind++) {
+      if (counts[kind] <= 0) continue;
+      gl.bindVertexArray(meshes[kind].vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, instanceBuffer);
+      const base = kind * 128 * 16 * 4, stride = 16 * 4;
+      const attribs = [[2, 3, 0], [3, 3, 12], [4, 4, 24], [5, 4, 40], [6, 1, 60]];
+      for (const [loc, size, off] of attribs) {
+        gl.enableVertexAttribArray(loc);
+        gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride, base + off);
+        gl.vertexAttribDivisor(loc, 1);
+      }
+      if (kind === 5) { gl.depthMask(false); gl.blendFunc(gl.SRC_ALPHA, gl.ONE); }
+      gl.drawElementsInstanced(gl.TRIANGLES, meshes[kind].count, gl.UNSIGNED_INT, 0, counts[kind]);
+      if (kind === 5) { gl.depthMask(true); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); }
     }
     gl.bindVertexArray(null);
 

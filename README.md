@@ -8,18 +8,24 @@ purchasable cannonballs, and 40 levels. See [PLAN.md](PLAN.md).
 
 ![Canon Blood M0](docs/screenshot.jpg)
 
-## Status: M0 playable slice
+## Status: M1 physics + M2 beauty
 
-The Blood core (`main.blood`) owns simulation, lite physics, particles,
+The Blood core (`main.blood`) owns simulation, physics, particles,
 camera and render-data generation, compiled to a zero-import Wasm module
-(~27 KB, ~11 KB gzipped). The host (`host/`) is a thin hand-written
-WebGL2 shell: instanced draws from a frame packet in linear memory,
-input forwarding, DOM HUD. Aim with the sliders or by dragging, scroll
-for power, FIRE / Space to shoot, R to restart. Clear the fortress
-(29 targets) in 5 shots.
+(~43 KB, ~17 KB gzipped). Physics is a hand-written rigid-body engine:
+OBB bodies, SAT collision with multi-point manifolds, sequential
+impulses with Coulomb friction and restitution, sleeping, adaptive
+substeps (~360 Hz) so outcomes are frame-rate independent. The host
+(`host/`) is a thin hand-written WebGL2 shell: instanced draws from a
+frame packet in linear memory, 2048px PCF shadow mapping, procedural
+material shaders (wood grain, stone, metal, glass fresnel, grass,
+rock strata, animated water, TNT bands, gold), ACES tonemapping,
+shockwave/splash rings, input forwarding, DOM HUD. Aim with the
+sliders or by dragging, scroll for power, FIRE / Space to shoot,
+R to restart. Clear the fortress (27 targets) in 5 shots.
 
-Next milestones (PLAN.md §11): M1 real rigid-body engine, M2 scene/
-renderer polish, M3 gameplay parity with Canon, M4 juice + audio,
+Next milestones (PLAN.md §11): M3 gameplay parity with Canon
+(12 levels, mass setting, stars), M4 juice + procedural audio,
 M5 career/shop/40 levels, M6 GitHub Pages ship.
 
 ## Build & run
