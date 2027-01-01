@@ -39,7 +39,7 @@ pub const TABLE_HX: f32 = 4.5
 pub const TABLE_HZ: f32 = 3.5
 pub const SEA_Y: f32 = -2.72
 pub const BALL_R: f32 = 0.42
-pub const BALL_MASS: f32 = 7.5
+pub const BALL_MASS: f32 = 8.5
 
 // Body kinds
 pub const KIND_WOOD: f32 = 0.0
@@ -294,7 +294,7 @@ pub fn reset(mut s: State) {
             let in_door = z > 1.1 && z < 2.5 && row < 6
             let in_win = z > 3.0 && z < 4.6 && row >= 3 && row < 7
             if !in_garage && !in_door && !in_win {
-                add_body(mut s, n, KIND_BLOCK, 4.5, y, z, 3.6, 0.17, 0.21, 0.49)
+                add_body(mut s, n, KIND_BLOCK, 4.5, y, z, 2.6, 0.17, 0.21, 0.49)
                 n += 1
             }
         }
@@ -306,7 +306,7 @@ pub fn reset(mut s: State) {
             let in_slide = z > -1.2 && z < 1.2 && row < 6
             let in_win = ((z > -4.4 && z < -2.6) || (z > 2.6 && z < 4.4)) && row >= 3 && row < 7
             if !in_slide && !in_win {
-                add_body(mut s, n, KIND_BLOCK, 12.0, y, z, 3.6, 0.17, 0.21, 0.49)
+                add_body(mut s, n, KIND_BLOCK, 12.0, y, z, 2.6, 0.17, 0.21, 0.49)
                 n += 1
             }
         }
@@ -318,7 +318,7 @@ pub fn reset(mut s: State) {
                 if x > 12.0 { continue }
                 let in_win = x > 6.9 && x < 8.7 && row >= 3 && row < 7
                 if !in_win {
-                    add_body(mut s, n, KIND_BLOCK, x, y, wz, 3.6, 0.49, 0.21, 0.17)
+                    add_body(mut s, n, KIND_BLOCK, x, y, wz, 2.6, 0.49, 0.21, 0.17)
                     n += 1
                 }
             }
@@ -333,7 +333,7 @@ pub fn reset(mut s: State) {
             let cols = 8 - grow
             for col in 0..cols {
                 let x = 8.25 - span + (col.to_f32() + 0.5) * (2.0 * span / cols.to_f32())
-                add_body(mut s, n, KIND_BLOCK, x, y, wz, 3.2, span / cols.to_f32() - 0.02, 0.21, 0.17)
+                add_body(mut s, n, KIND_BLOCK, x, y, wz, 2.7, span / cols.to_f32() - 0.02, 0.21, 0.17)
                 n += 1
             }
         }
@@ -352,7 +352,7 @@ pub fn reset(mut s: State) {
             let y = 6.06 - f * 2.02
             for seg in 0..8 {
                 let z = -4.72 + seg.to_f32() * 1.35
-                add_body_rot(mut s, n, KIND_TILE, x, y, z, 2.4, 0.40, 0.06, 0.66, 0.0, 0.0, qz, qw)
+                add_body_rot(mut s, n, KIND_TILE, x, y, z, 2.0, 0.40, 0.06, 0.66, 0.0, 0.0, qz, qw)
                 n += 1
             }
         }
@@ -820,7 +820,7 @@ fn solve_pair(mut s: State, a: u64, b: u64, nx: f32, ny: f32, nz: f32, depth: f3
         return vn0
     }
     // Positional correction (split by inverse mass, with slop)
-    let corr = positional * clampf(depth - 0.004, 0.0, 0.5) * 0.75 / (inv_a + inv_b)
+    let corr = positional * clampf(depth - 0.01, 0.0, 0.5) * 0.5 / (inv_a + inv_b)
     s.bodies[oa + 0] -= nx * corr * inv_a
     s.bodies[oa + 1] -= ny * corr * inv_a
     s.bodies[oa + 2] -= nz * corr * inv_a
@@ -838,7 +838,7 @@ fn solve_pair(mut s: State, a: u64, b: u64, nx: f32, ny: f32, nz: f32, depth: f3
     if vn >= 0.0 {
         return vn
     }
-    let rest = if -vn > 1.2 { (body_restitution(s.bodies[oa + 13]) + body_restitution(s.bodies[ob + 13])) * 0.5 } else { 0.0 }
+    let rest = if -vn > 2.2 { (body_restitution(s.bodies[oa + 13]) + body_restitution(s.bodies[ob + 13])) * 0.5 } else { 0.0 }
     let ang_a = if inv_a > 0.0 { angular_term(mut s, a, px, py, pz, nx, ny, nz) } else { 0.0 }
     let ang_b = if inv_b > 0.0 { angular_term(mut s, b, px, py, pz, nx, ny, nz) } else { 0.0 }
     let kn = inv_a + inv_b + ang_a + ang_b
@@ -852,9 +852,17 @@ fn solve_pair(mut s: State, a: u64, b: u64, nx: f32, ny: f32, nz: f32, depth: f3
     let ty = (vb[1] - va[1]) - ((vb[0] - va[0]) * nx + (vb[1] - va[1]) * ny + (vb[2] - va[2]) * nz) * ny
     let tz = (vb[2] - va[2]) - ((vb[0] - va[0]) * nx + (vb[1] - va[1]) * ny + (vb[2] - va[2]) * nz) * nz
     let mu = (body_friction(s.bodies[oa + 13]) + body_friction(s.bodies[ob + 13])) * 0.5
-    let jt_x = clampf(-tx / kn, -mu * j, mu * j)
-    let jt_y = clampf(-ty / kn, -mu * j, mu * j)
-    let jt_z = clampf(-tz / kn, -mu * j, mu * j)
+    let jt_x = -tx / kn
+    let jt_y = -ty / kn
+    let jt_z = -tz / kn
+    let jt_len = sqrtf(jt_x * jt_x + jt_y * jt_y + jt_z * jt_z)
+    let jt_max = mu * j
+    if jt_len > jt_max && jt_len > 0.0001 {
+        let scale = jt_max / jt_len
+        jt_x *= scale
+        jt_y *= scale
+        jt_z *= scale
+    }
     apply_impulse(mut s, a, px, py, pz, -jt_x, -jt_y, -jt_z)
     apply_impulse(mut s, b, px, py, pz, jt_x, jt_y, jt_z)
     vn
@@ -865,7 +873,7 @@ fn solve_pair(mut s: State, a: u64, b: u64, nx: f32, ny: f32, nz: f32, depth: f3
 fn solve_static(mut s: State, a: u64, nx: f32, ny: f32, nz: f32, depth: f32, px: f32, py: f32, pz: f32) -> f32 {
     let oa = a * BODY_STRIDE
     let inv_a = 1.0 / s.bodies[oa + 14]
-    let corr = clampf(depth - 0.003, 0.0, 0.4) * 0.8
+    let corr = clampf(depth - 0.008, 0.0, 0.4) * 0.55
     s.bodies[oa + 0] += nx * corr
     s.bodies[oa + 1] += ny * corr
     s.bodies[oa + 2] += nz * corr
@@ -875,7 +883,7 @@ fn solve_static(mut s: State, a: u64, nx: f32, ny: f32, nz: f32, depth: f32, px:
     if vn >= 0.0 {
         return vn
     }
-    let rest = if -vn > 1.6 { body_restitution(s.bodies[oa + 13]) } else { 0.0 }
+    let rest = if -vn > 2.4 { body_restitution(s.bodies[oa + 13]) } else { 0.0 }
     let kn = inv_a + angular_term(mut s, a, px, py, pz, nx, ny, nz)
     let j = -(1.0 + rest) * vn / kn
     apply_impulse(mut s, a, px, py, pz, nx * j, ny * j, nz * j)
@@ -885,9 +893,17 @@ fn solve_static(mut s: State, a: u64, nx: f32, ny: f32, nz: f32, depth: f32, px:
     let ty = va[1] - vn2 * ny
     let tz = va[2] - vn2 * nz
     let mu = body_friction(s.bodies[oa + 13])
-    let jt_x = clampf(-tx / kn, -mu * j, mu * j)
-    let jt_y = clampf(-ty / kn, -mu * j, mu * j)
-    let jt_z = clampf(-tz / kn, -mu * j, mu * j)
+    let jt_x = -tx / kn
+    let jt_y = -ty / kn
+    let jt_z = -tz / kn
+    let jt_len = sqrtf(jt_x * jt_x + jt_y * jt_y + jt_z * jt_z)
+    let jt_max = mu * j * 1.25
+    if jt_len > jt_max && jt_len > 0.0001 {
+        let scale = jt_max / jt_len
+        jt_x *= scale
+        jt_y *= scale
+        jt_z *= scale
+    }
     apply_impulse(mut s, a, px, py, pz, jt_x, jt_y, jt_z)
     vn
 }
@@ -1163,17 +1179,19 @@ fn step_physics(mut s: State, dt: f32) {
             }
             let speed2 = s.bodies[o + 3] * s.bodies[o + 3] + s.bodies[o + 4] * s.bodies[o + 4] + s.bodies[o + 5] * s.bodies[o + 5]
             let ang2 = wx * wx + wy * wy + wz * wz
-            if speed2 < 0.09 && ang2 < 0.16 {
-                // Settle damping: bleed residual jitter so stacks sleep.
-                s.bodies[o + 3] *= 0.92
-                s.bodies[o + 5] *= 0.92
-                s.bodies[o + 10] *= 0.9
-                s.bodies[o + 11] *= 0.9
-                s.bodies[o + 12] *= 0.9
+            if speed2 < 0.30 && ang2 < 0.42 {
+                // Settle damping: bleed residual jitter (all axes) so
+                // rubble comes to rest instead of crawling forever.
+                s.bodies[o + 3] *= 0.86
+                s.bodies[o + 4] *= 0.90
+                s.bodies[o + 5] *= 0.86
+                s.bodies[o + 10] *= 0.82
+                s.bodies[o + 11] *= 0.82
+                s.bodies[o + 12] *= 0.82
             }
-            if speed2 < 0.04 && ang2 < 0.08 {
+            if speed2 < 0.055 && ang2 < 0.11 {
                 s.bodies[o + 26] += dt
-                if s.bodies[o + 26] > 0.28 {
+                if s.bodies[o + 26] > 0.20 {
                     s.bodies[o + 27] = 1.0
                     s.bodies[o + 3] = 0.0
                     s.bodies[o + 4] = 0.0
@@ -1272,7 +1290,7 @@ fn step_physics(mut s: State, dt: f32) {
             let ey = (s.bodies[ob + 1] - s.bodies[oa + 1]) - s.bonds[bo + 3]
             let ez = (s.bodies[ob + 2] - s.bodies[oa + 2]) - s.bonds[bo + 4]
             let err = sqrtf(ex * ex + ey * ey + ez * ez)
-            if err > 0.42 {
+            if err > 0.22 {
                 s.bonds[bo + 6] = 0.0
                 wake(mut s, a)
                 wake(mut s, b)
@@ -1283,7 +1301,7 @@ fn step_physics(mut s: State, dt: f32) {
                 let wsum = inv_a + inv_b
                 if wsum > 0.0 {
                     // Positional pull (fraction per substep) + damping
-                    let pull = 0.22 / wsum
+                    let pull = 0.08 / wsum
                     s.bodies[oa + 0] += ex * pull * inv_a
                     s.bodies[oa + 1] += ey * pull * inv_a
                     s.bodies[oa + 2] += ez * pull * inv_a
@@ -1293,7 +1311,7 @@ fn step_physics(mut s: State, dt: f32) {
                     let rvx = s.bodies[ob + 3] - s.bodies[oa + 3]
                     let rvy = s.bodies[ob + 4] - s.bodies[oa + 4]
                     let rvz = s.bodies[ob + 5] - s.bodies[oa + 5]
-                    let damp = 0.35 / wsum
+                    let damp = 0.55 / wsum
                     s.bodies[oa + 3] += rvx * damp * inv_a
                     s.bodies[oa + 4] += rvy * damp * inv_a
                     s.bodies[oa + 5] += rvz * damp * inv_a
@@ -1306,7 +1324,7 @@ fn step_physics(mut s: State, dt: f32) {
     }
     // Solver iterations over candidate pairs (fewer when the
     // collapse is huge, to hold frame rate)
-    let iters: u64 = if npairs > 400 { 2 } else { 3 }
+    let iters: u64 = if npairs > 250 { 2 } else { 3 }
     for iter in 0..iters {
         for pi in 0..npairs {
             let i = pairs[pi * 2]
@@ -1317,7 +1335,7 @@ fn step_physics(mut s: State, dt: f32) {
                 let hit: [f32; 7] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
                 if sat_collide(mut s, i, j, mut hit) {
                     let pts: [f32; 12] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-                    let want_manifold = iter == 0 && absf(hit[1]) > 0.65
+                    let want_manifold = iter == 0 && absf(hit[1]) > 0.65 && npairs < 1400
                     let npts = if want_manifold { manifold_corners(mut s, i, j, mut pts, 0) } else { 0 }
                     let npts2 = if want_manifold { manifold_corners(mut s, j, i, mut pts, npts) } else { 0 }
                     let worst_vn: f32 = 0.0
@@ -1824,7 +1842,7 @@ pub fn cb_tick(mut s: State, mut p: Packet, dt_in: f32, fire_req: u32, restart_r
         spawn_particle(mut s, rand_range(mut s, -16.0, 16.0), rand_range(mut s, 0.5, 7.0), rand_range(mut s, -9.0, 9.0), 0.25, 0.12, 0.0, 3.2, 0.09, 1.0, 0.92, 0.70)
     }
     // Win at 65% destroyed; lose when out of shots and balls
-    if s.header[16] > 0.0 && s.header[17] >= s.header[16] * 0.60 && s.header[12] <= 0.0 {
+    if s.header[16] > 0.0 && s.header[17] >= s.header[16] * 0.50 && s.header[12] <= 0.0 {
         s.header[12] = 1.0
         burst(mut s, 8.25, 6.4, 0.0, 420, 9.0, 1.7, 0.3, 1.0, 0.8, 0.3, 4.2)
         burst(mut s, 5.0, 7.4, -3.0, 260, 7.5, 1.6, 0.28, 0.45, 0.85, 1.0, 3.6)

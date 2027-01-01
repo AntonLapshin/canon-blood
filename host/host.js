@@ -57,7 +57,7 @@ float shadowFactor() {
   if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0 || proj.z > 1.0) return 1.0;
   float bias = 0.0012;
   float sum = 0.0;
-  vec2 texel = vec2(1.0 / 2048.0);
+  vec2 texel = vec2(1.0 / 1536.0);
   for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) {
     float depth = texture(uShadowMap, proj.xy + vec2(float(x), float(y)) * texel).r;
     sum += (proj.z - bias > depth) ? 0.0 : 1.0;
@@ -360,7 +360,7 @@ const meshes = [makeMesh(boxGeometry()), makeMesh(sphereGeometry()),
                 makeMesh(planeGeometry()), makeMesh(ringGeometry())];
 
 // Shadow map (single directional light, PCF in the mesh shader)
-const SHADOW_SIZE = 2048;
+const SHADOW_SIZE = 1536;
 const shadowTex = gl.createTexture();
 gl.bindTexture(gl.TEXTURE_2D, shadowTex);
 gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, SHADOW_SIZE, SHADOW_SIZE, 0,
@@ -466,7 +466,7 @@ window.addEventListener('keydown', (e) => {
 syncSliders();
 
 // ---------------------------------------------------------------- main loop
-let pixelRatio = Math.min(window.devicePixelRatio || 1, 1.75);
+let pixelRatio = Math.min(window.devicePixelRatio || 1, 1.25);
 function resize() {
   const w = Math.floor(canvas.clientWidth * pixelRatio), h = Math.floor(canvas.clientHeight * pixelRatio);
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
@@ -608,15 +608,15 @@ async function start() {
       $('banner-title').textContent = header[14] > 0 ? 'Demolished! 🎉' : 'Out of shots';
       $('banner-text').textContent = header[14] > 0
         ? `${destroyedPct}% of the house destroyed with ${Math.floor(header[8])} shots to spare · score ${Math.floor(header[9])}`
-        : `${destroyedPct}% destroyed (need 60%) · score ${Math.floor(header[9])}`;
+        : `${destroyedPct}% destroyed (need 50%) · score ${Math.floor(header[9])}`;
       $('banner').classList.add('show');
     }
     if (header[14] <= 0 && header[15] <= 0) bannerShown = false;
     if ((frame++ & 31) === 0) {
       $('fps').textContent = `${fpsEma.toFixed(0)} fps · ${Math.floor(header[11])} instances · ${pcount} particles`;
       // Adaptive resolution
-      if (fpsEma < 50 && pixelRatio > 1.0) pixelRatio = Math.max(1.0, pixelRatio - 0.25);
-      else if (fpsEma > 58 && pixelRatio < Math.min(window.devicePixelRatio || 1, 1.75)) pixelRatio += 0.25;
+      if (fpsEma < 55 && pixelRatio > 0.75) { pixelRatio = Math.max(0.75, pixelRatio - 0.25); resize(); }
+      else if (fpsEma > 59 && pixelRatio < Math.min(window.devicePixelRatio || 1, 1.25)) { pixelRatio += 0.25; resize(); }
     }
   }
   requestAnimationFrame(tick);

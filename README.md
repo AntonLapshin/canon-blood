@@ -26,7 +26,7 @@ instanced draws from a frame packet, 2048px PCF shadow mapping,
 procedural material shaders (stucco block seams, barrel roof tiles,
 concrete joints, wood grain, glass fresnel, animated water, palm
 fronds), ACES tonemapping, shockwave/splash rings, 16,384 particles.
-You have 10 cannonballs; destroy 60% of the house to win. Aim with
+You have 10 cannonballs; destroy 50% of the house to win. Aim with
 the sliders or by dragging, scroll for power, FIRE / Space, R restart.
 
 Levels/progression (PLAN.md M3+) are paused while the house
