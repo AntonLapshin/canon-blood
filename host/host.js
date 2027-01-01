@@ -1,6 +1,6 @@
 // Canon Blood host shell: loads the Blood Wasm core, forwards input,
 // and executes instanced WebGL2 draws from the frame packet.
-// Career/economy/UI live here + career.js (0015); Blood owns
+// Career/economy/UI live here + career.js (0015/0016); Blood owns
 // structures, physics and ball behaviour (see CAREER.md).
 
 const canvas = document.getElementById('gl');
@@ -262,11 +262,16 @@ const SKY_VS = `#version 300 es
 layout(location=0) in vec2 aPos; out vec2 vUv;
 void main() { vUv = aPos * 0.5 + 0.5; gl_Position = vec4(aPos, 0.999, 1.0); }`;
 const SKY_FS = `#version 300 es
-precision highp float; in vec2 vUv; out vec4 outColor; uniform float uTime;
+precision highp float; in vec2 vUv; out vec4 outColor;
+uniform float uTime; uniform float uChapter;
 void main() {
-  vec3 top = vec3(0.30, 0.55, 0.85);
-  vec3 mid = vec3(0.62, 0.78, 0.92);
-  vec3 low = vec3(0.98, 0.88, 0.72);
+  // Chapter skies (0016): Florida blue, desert warm haze, port gray.
+  vec3 top = uChapter < 0.5 ? vec3(0.30, 0.55, 0.85)
+           : uChapter < 1.5 ? vec3(0.42, 0.62, 0.88) : vec3(0.38, 0.48, 0.60);
+  vec3 mid = uChapter < 0.5 ? vec3(0.62, 0.78, 0.92)
+           : uChapter < 1.5 ? vec3(0.82, 0.78, 0.70) : vec3(0.62, 0.68, 0.74);
+  vec3 low = uChapter < 0.5 ? vec3(0.98, 0.88, 0.72)
+           : uChapter < 1.5 ? vec3(1.02, 0.82, 0.58) : vec3(0.84, 0.80, 0.72);
   vec3 col = vUv.y > 0.55 ? mix(mid, top, smoothstep(0.55, 1.0, vUv.y))
                            : mix(low, mid, smoothstep(0.18, 0.55, vUv.y));
   // soft drifting cloud bands
@@ -304,19 +309,23 @@ const LANE_VS = `#version 300 es
 layout(location=0) in vec3 aPos;
 layout(location=1) in float aIndex;
 uniform mat4 uVP; uniform float uPixelRatio; uniform float uCount;
+uniform float uTier;
 out float vFade;
 void main() {
   vec4 clip = uVP * vec4(aPos, 1.0);
   gl_Position = clip;
   float f = aIndex / max(uCount, 1.0);
   vFade = 1.0 - f * 0.65;
-  gl_PointSize = clamp((30.0 - f * 16.0) * uPixelRatio * 16.0 / max(clip.w, 0.1), 2.0, 48.0);
+  // Tier 1 (0016): small faint dots — a rough hint, not a solution.
+  float size = uTier < 1.5 ? (16.0 - f * 8.0) : (30.0 - f * 16.0);
+  gl_PointSize = clamp(size * uPixelRatio * 16.0 / max(clip.w, 0.1), 2.0, 48.0);
 }`;
 const LANE_FS = `#version 300 es
 precision highp float; in float vFade; out vec4 outColor;
+uniform float uTier;
 void main() {
   vec2 d = gl_PointCoord - 0.5;
-  float a = smoothstep(0.5, 0.12, length(d)) * 0.75 * vFade;
+  float a = smoothstep(0.5, 0.12, length(d)) * (uTier < 1.5 ? 0.30 : 0.75) * vFade;
   if (a < 0.004) discard;
   outColor = vec4(mix(vec3(1.0, 0.45, 0.1), vec3(1.0, 0.78, 0.3), vFade), a);
 }`;
@@ -614,6 +623,7 @@ for (const key of ['az', 'el', 'power']) {
 }
 $('fire-btn').addEventListener('click', queueFire);
 $('menu-btn').addEventListener('click', renderHome);
+$('finish-btn').addEventListener('click', finishAttempt);
 document.querySelectorAll('#ballsel button').forEach((el) =>
   el.addEventListener('click', () => selectBall(Number(el.dataset.ball))));
 let dragging = null;
@@ -637,9 +647,8 @@ window.addEventListener('keydown', (e) => {
     else startBonus(C.bonusById(currentId));
   }
   if (e.code === 'Digit1') selectBall(0);
-  if (e.code === 'Digit2') selectBall(1);
-  if (e.code === 'Digit3') selectBall(2);
-  if (e.code === 'KeyQ') selectBall((selectedBall + 1) % 3);
+  if (e.code === 'Digit2') selectBall(2);
+  if (e.code === 'KeyQ') selectBall(selectedBall === 2 ? 0 : 2);
   if (e.code === 'Escape') renderHome();
   if (e.code === 'KeyM') {
     audio.muted = !audio.muted;
@@ -663,7 +672,18 @@ let ballsLeft = 0, ballsTotal = 0;
 let selectedBall = 0;
 let overlayOpen = true;
 let reloadUntil = 0;
-let attemptDone = false, endAt = 0, lastShotAt = 0, lastPctChangeAt = 0, lastPctSeen = 0;
+let attemptDone = false, lastShotAt = 0, lastPctChangeAt = 0, lastPctSeen = 0;
+let livePct = 0, liveScore = 0, goalHit = false;
+// Finish the current contract now (0016: reaching the goal no
+// longer ends the level — keep firing for more destruction, then
+// finish; earnings/stars are computed at finish).
+function finishAttempt() {
+  if (mode !== 'campaign' || attemptDone || overlayOpen) return;
+  const level = C.levelById(currentId);
+  if (!level) return;
+  attemptDone = true;
+  renderResults(level, livePct, liveScore);
+}
 const save = () => C.saveCareer(localStorage, career);
 const money = (v) => '$' + Math.round(v).toLocaleString();
 const starsHtml = (n) => '<span class="stars">' + '★'.repeat(n) + '☆'.repeat(3 - n) + '</span>';
@@ -680,24 +700,29 @@ function renderHome() {
   const next = C.LEVELS[Math.min(career.unlocked, C.LEVELS.length) - 1];
   showPanel(`
     <h2>CANON BLOOD</h2>
-    <p>Career demolition. Earn money, upgrade the cannon, buy better balls.
+    <p>Career demolition across three chapters. Earn money, upgrade the cannon, buy explosive balls.
        Balance <span class="money">${money(career.money)}</span> · ${totalStars}★ ·
-       Heavy ×${career.inventory.heavy} · Explosive ×${career.inventory.explosive}
-       ${career.completed ? '· 🏆 Citadel demolished' : ''}</p>
+       Explosive ×${career.inventory.explosive}
+       ${career.completed ? '· 🏆 Port Authority demolished' : ''}</p>
     <div class="row" style="margin:16px 0">
       <button class="btn primary" id="ui-continue">▶ Continue: ${next.id}. ${next.name}</button>
       <button class="btn" id="ui-shop">🛒 Shop</button>
       <button class="btn danger" id="ui-reset">Reset career</button>
     </div>
-    <h3>Contracts</h3>
-    <div class="grid">${C.LEVELS.map((l) => {
-      const locked = l.id > career.unlocked;
-      return `<button class="card" data-level="${l.id}" ${locked ? 'disabled' : ''}>
-        <b>${locked ? '🔒 ' : ''}${l.id}. ${l.name}</b>
-        <span>${starsHtml(career.stars[l.id] || 0)} goal ${l.goal}% · ${l.balls + career.upgrades.ammo} balls</span>
-        <span>reward ${money(l.reward)}${career.bestPct[l.id] ? ' · best ' + career.bestPct[l.id] + '%' : ''}</span>
-      </button>`;
-    }).join('')}</div>
+    ${C.CHAPTERS.map((ch) => {
+      const prog = C.chapterProgress(career, ch.id);
+      const lockedCh = career.unlocked <= (ch.id - 1) * 12;
+      return `<h3>Chapter ${ch.id} — ${ch.name} ${lockedCh ? '🔒' : ''} · ${prog.cleared}/${prog.total} cleared · ${prog.stars}/${prog.maxStars}★</h3>
+      <p class="chapter-blurb">${ch.blurb}</p>
+      <div class="grid">${C.LEVELS.filter((l) => l.chapter === ch.id).map((l) => {
+        const locked = l.id > career.unlocked;
+        return `<button class="card" data-level="${l.id}" ${locked ? 'disabled' : ''}>
+          <b>${locked ? '🔒 ' : ''}${l.id}. ${l.name}</b>
+          <span>${starsHtml(career.stars[l.id] || 0)} goal ${l.goal}% · ${l.balls + career.upgrades.ammo} balls</span>
+          <span>reward ${money(l.reward)}${career.bestPct[l.id] ? ' · best ' + career.bestPct[l.id] + '%' : ''}</span>
+        </button>`;
+      }).join('')}</div>`;
+    }).join('')}
     <h3>Bonus — unlimited balls, just destruction</h3>
     <div class="grid">${C.BONUS.map((b) => {
       const locked = !C.bonusUnlocked(career, b);
@@ -730,13 +755,13 @@ function renderShop(back) {
         ${maxed || career.money < price ? 'disabled' : ''}>${maxed ? 'MAX' : money(price)}</button></div>`;
   }).join('');
   const balls = C.BALLS.filter((b) => b.type > 0).map((b) => {
-    const owned = b.type === 1 ? career.inventory.heavy : career.inventory.explosive;
+    const owned = career.inventory.explosive;
     return `<div class="shop-item"><div><b>${b.name} ball ×${owned}</b><span>${b.blurb}</span></div>
       <div class="row"><button class="btn" data-ball-buy="${b.type}" ${career.money < b.price ? 'disabled' : ''}>${money(b.price)}</button>
       <button class="btn" data-ball-buy5="${b.type}" ${career.money < b.price * 5 ? 'disabled' : ''}>×5 ${money(b.price * 5)}</button></div></div>`;
   }).join('');
   showPanel(`<h2>Shop</h2><p>Balance <span class="money">${money(career.money)}</span></p>
-    <h3>Cannon upgrades (permanent)</h3>${up}<h3>Special balls (per unit, count against level allowance)</h3>${balls}
+    <h3>Cannon upgrades (permanent)</h3>${up}<h3>Explosive balls (per unit, count against level allowance; standard balls are free)</h3>${balls}
     <div class="row" style="margin-top:16px"><button class="btn primary" id="ui-back">← Back</button></div>`);
   $('ui-back').onclick = back;
   $('panel').querySelectorAll('[data-up]').forEach((el) => el.onclick = () => {
@@ -752,9 +777,10 @@ function renderShop(back) {
 
 function renderIntro(level) {
   const total = C.ballsForLevel(career, level);
-  showPanel(`<h2>${level.id}. ${level.name}</h2><p>${level.blurb}</p>
+  showPanel(`<h2>${level.id}. ${level.name}</h2>
+    <p><b>Chapter ${level.chapter} — ${C.CHAPTERS[level.chapter - 1].name}.</b> ${level.blurb}</p>
     <table class="breakdown">
-      <tr><td>Goal</td><td>destroy ${level.goal}%</td></tr>
+      <tr><td>Goal</td><td>destroy ${level.goal}% (keep firing past it for more pay/stars, then Finish)</td></tr>
       <tr><td>Balls</td><td>${total} (special balls count too)</td></tr>
       <tr><td>Reward</td><td>${money(level.reward)} + bonuses</td></tr>
       <tr><td>Your best</td><td>${career.bestPct[level.id] ? career.bestPct[level.id] + '%' : '—'} ${starsHtml(career.stars[level.id] || 0)}</td></tr>
@@ -771,7 +797,8 @@ function renderIntro(level) {
 function startLevel(level) {
   mode = 'campaign'; currentId = level.id;
   ballsTotal = ballsLeft = C.ballsForLevel(career, level);
-  attemptDone = false; endAt = 0; lastPctSeen = 0; lastPctChangeAt = performance.now();
+  attemptDone = false; goalHit = false; livePct = 0; liveScore = 0;
+  lastPctSeen = 0; lastPctChangeAt = performance.now();
   if (!C.ballAvailable(career, selectedBall)) selectedBall = 0;
   levelQueued = level.id;
   hidePanel();
@@ -779,7 +806,7 @@ function startLevel(level) {
 function startBonus(bonus) {
   mode = 'bonus'; currentId = bonus.id;
   ballsTotal = ballsLeft = Infinity;
-  attemptDone = false; endAt = 0;
+  attemptDone = false; goalHit = false;
   levelQueued = bonus.id;
   hidePanel();
 }
@@ -796,7 +823,7 @@ function renderResults(level, pct, score) {
       <tr><td>Win bonus</td><td>${money(earn.winBonus)}</td></tr>
       <tr><td>Unused balls (${ballsLeft})</td><td>${money(earn.unused)}</td></tr>
       <tr><td>Score conversion</td><td>${money(earn.scorePay)}</td></tr>
-      ${earn.improving ? '' : '<tr><td>Replay (no improvement)</td><td>×0.2</td></tr>'}
+      ${earn.improving ? '' : '<tr><td>Replay (no improvement)</td><td>×0.1</td></tr>'}
       <tr><td><b>Earned</b></td><td><b>${money(earn.total)}</b></td></tr>
       <tr><td>Balance</td><td>${money(career.money)}</td></tr>
     </table>
@@ -883,6 +910,9 @@ async function start() {
     gl.disable(gl.DEPTH_TEST); gl.depthMask(false);
     gl.useProgram(skyProg);
     gl.uniform1f(gl.getUniformLocation(skyProg, 'uTime'), header[7]);
+    gl.uniform1f(gl.getUniformLocation(skyProg, 'uChapter'),
+      currentId >= 104 ? (currentId === 104 ? 1 : 2)
+      : currentId > 100 ? 0 : Math.floor((currentId - 1) / 12));
     gl.bindBuffer(gl.ARRAY_BUFFER, skyBuffer);
     gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -964,6 +994,7 @@ async function start() {
       gl.uniformMatrix4fv(gl.getUniformLocation(laneProg, 'uVP'), false, vp);
       gl.uniform1f(gl.getUniformLocation(laneProg, 'uPixelRatio'), pixelRatio);
       gl.uniform1f(gl.getUniformLocation(laneProg, 'uCount'), laneCount);
+      gl.uniform1f(gl.getUniformLocation(laneProg, 'uTier'), career.upgrades.aim);
       gl.bindBuffer(gl.ARRAY_BUFFER, laneBuffer);
       gl.bufferSubData(gl.ARRAY_BUFFER, 0, lane.subarray(0, laneCount * 3));
       gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0); gl.vertexAttribDivisor(0, 0);
@@ -1027,34 +1058,46 @@ async function start() {
     const bonusMeta = C.bonusById(currentId);
     $('subtitle').textContent = mode === 'bonus'
       ? (bonusMeta ? bonusMeta.name + ' · unlimited balls' : 'Bonus')
-      : (lvlMeta ? `${lvlMeta.id}. ${lvlMeta.name} · goal ${lvlMeta.goal}%` : 'Career');
+      : (lvlMeta ? `Ch${lvlMeta.chapter} · ${lvlMeta.id}. ${lvlMeta.name} · goal ${lvlMeta.goal}%` : 'Career');
     $('money').textContent = money(career.money);
     $('shots').textContent = mode === 'bonus' ? '∞' : String(ballsLeft);
     const destroyedPct = header[23] > 0 ? Math.floor(header[24] / header[23] * 100) : 0;
     $('remaining').textContent = destroyedPct + '%';
     $('score').textContent = score.toLocaleString();
+    livePct = pctNow; liveScore = score;
+    if (mode === 'campaign' && lvlMeta && pctNow >= lvlMeta.goal) goalHit = true;
+    const liveStars = mode === 'campaign' && lvlMeta
+      ? C.starsFor(lvlMeta, pctNow, Math.max(ballsLeft, 0), ballsTotal) : 0;
     $('goal-label').textContent = mode === 'bonus' ? 'Bonus — unlimited balls'
-      : `Goal ${lvlMeta.goal}% · ${pctNow.toFixed(1)}% destroyed`;
+      : goalHit
+        ? `✅ Goal ${lvlMeta.goal}% reached · ${pctNow.toFixed(1)}% destroyed · ${'★'.repeat(liveStars)}${'☆'.repeat(3 - liveStars)} — keep firing or Finish`
+        : `Goal ${lvlMeta.goal}% · ${pctNow.toFixed(1)}% destroyed`;
     $('goalfill').style.width = mode === 'bonus' ? '100%'
       : Math.min(100, pctNow / lvlMeta.goal * 100) + '%';
+    $('goalfill').style.background = goalHit && mode === 'campaign'
+      ? 'linear-gradient(90deg,#7ee787,#2ea043)' : '';
+    const finishBtn = $('finish-btn');
+    finishBtn.style.display = mode === 'campaign' && !overlayOpen && !attemptDone ? '' : 'none';
+    finishBtn.textContent = goalHit ? '✔ Finish contract' : 'Finish / give up';
+    finishBtn.classList.toggle('ready', goalHit);
     document.querySelectorAll('#ballsel button').forEach((el) => {
       const t = Number(el.dataset.ball);
       el.classList.toggle('active', selectedBall === t);
       el.disabled = !C.ballAvailable(career, t);
-      el.textContent = t === 0 ? 'Standard'
-        : t === 1 ? `Heavy ×${career.inventory.heavy}` : `Explosive ×${career.inventory.explosive}`;
+      el.textContent = t === 0 ? 'Standard' : `Explosive ×${career.inventory.explosive}`;
     });
     $('fire-btn').disabled = overlayOpen || attemptDone ||
       (mode === 'campaign' && ballsLeft <= 0) || performance.now() < reloadUntil;
-    // Career end detection: goal reached wins (collapse plays out
-    // briefly); out of balls + settled destruction fails.
+    // Career end detection (0016): reaching the goal does NOT end
+    // the level — the player may keep firing for more pay/stars and
+    // press Finish. Auto-results only when out of balls and the
+    // destruction has settled.
     if (mode === 'campaign' && !attemptDone && !overlayOpen && lvlMeta && lvl === currentId) {
       const nowMs = performance.now();
       if (Math.abs(pctNow - lastPctSeen) > 0.05) { lastPctSeen = pctNow; lastPctChangeAt = nowMs; }
-      if (pctNow >= lvlMeta.goal && !endAt) endAt = nowMs + 2000;
       const settled = ballsLeft <= 0 && header[28] <= 0 &&
         nowMs - lastPctChangeAt > 2500 && nowMs - lastShotAt > 4000;
-      if ((endAt && nowMs >= endAt) || settled) {
+      if (settled) {
         attemptDone = true;
         renderResults(lvlMeta, pctNow, score);
       }

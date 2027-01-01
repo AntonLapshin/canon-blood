@@ -11,9 +11,12 @@
 //   cb_init(mut state)              reset to level start
 //   cb_tick(mut state, mut packet, dt, fire, restart, az, el, power,
 //           level_req, ball_type, aim_tier)
-//   level_req: 0 = none, 1..12 = campaign, 101..103 = bonus sandbox
-//   ball_type: 0 standard, 1 heavy, 2 explosive (0015 career)
-//   aim_tier: 0 no aiming line, 1 short dotted, 2 full trajectory
+//   level_req: 0 = none, 1..36 = campaign (3 chapters x 12, 0016),
+//              101..105 = bonus sandbox
+//   ball_type: 0 standard, 2 explosive (0016: heavy retired, type 1
+//              is accepted for ABI compat and behaves as standard)
+//   aim_tier: 0 no aiming line, 1 short faint INACCURATE preview,
+//              2 full accurate trajectory
 // State and Packet are @repr(C) structs in linear memory, allocated by
 // the host with blood_alloc. All packet fields are f32 for a trivially
 // typed-array-friendly layout.
@@ -285,11 +288,22 @@ fn is_block(kind: f32) -> bool { kind == KIND_BLOCK || kind == KIND_BLOCK_GRAY }
 fn is_tile(kind: f32) -> bool { kind == KIND_TILE || kind == KIND_TILE_GRAY }
 fn is_glass(kind: f32) -> bool { kind == KIND_GLASS || kind == KIND_GLASS_GRID || kind == KIND_LAMP_HEAD }
 
-// Career level identity (0015): campaign 1..12, bonus 101..103.
-// The two houses are campaign 9/10 and bonus 101/102.
+// Career level identity (0015/0016): campaign 1..36 in 3 chapters
+// (1 Florida island, 2 desert frontier, 3 industrial port), bonus
+// 101..105. The two houses are campaign 9/10 and bonus 101/102.
 fn is_photo(level: f32) -> bool { level == 10.0 || level == 102.0 }
 fn is_florida(level: f32) -> bool { level == 9.0 || level == 101.0 }
 fn is_house(level: f32) -> bool { is_photo(level) || is_florida(level) }
+// Chapter/scene index 0,1,2 for campaign + bonus levels.
+fn chapter_of(level: f32) -> f32 {
+    if level >= 101.0 {
+        if level == 104.0 { 1.0 } else if level == 105.0 { 2.0 } else { 0.0 }
+    } else if level > 24.0 { 2.0 } else if level > 12.0 { 1.0 } else { 0.0 }
+}
+// 1-based index inside its chapter (campaign); 0 for bonus.
+fn local_of(level: f32) -> f32 {
+    if level >= 101.0 { 0.0 } else { level - chapter_of(level) * 12.0 }
+}
 
 fn wake(mut s: State, idx: u64) {
     s.bodies[idx * BODY_STRIDE + 27] = 0.0
@@ -1142,9 +1156,389 @@ fn glass_wall(mut s: State, n0: u64, x: f32, z0: f32, z1: f32, rows: u64) -> u64
     n
 }
 
+
+// ------------------------------------------------------------------
+// Chapters 2-3 (0016): desert frontier + industrial port scenes.
+// Parametric compositions from the same builders/kinds as chapter 1;
+// scene identity comes from structure styles here plus palette and
+// scenery in build_packet (adobe/sand/cacti/mesas vs concrete/
+// containers/cranes). Sizes scale with local index inside a chapter.
+// ------------------------------------------------------------------
+
+// Four walls + flat plank roof + front gate gap. cx/cz centre,
+// hx/hz half extents, rows of 0.42 m courses.
+fn warehouse(mut s: State, n0: u64, cx: f32, cz: f32, hx: f32, hz: f32, rows: u64, kind: f32, roof_kind: f32) -> u64 {
+    let n = n0
+    n = wall_z(mut s, n, cx - hx, cz - hz, cz + hz, rows, kind, cz - 0.6, cz + 0.6, rows * 2 / 3)
+    n = wall_z(mut s, n, cx + hx, cz - hz, cz + hz, rows, kind, 999.0, 1000.0, 0)
+    n = wall_x(mut s, n, cz - hz, cx - hx, cx + hx, rows, kind)
+    n = wall_x(mut s, n, cz + hz, cx - hx, cx + hx, rows, kind)
+    let top_y = 0.35 + rows.to_f32() * 0.42
+    let planks = (hx * 2.0 / 0.9).to_u64()
+    for i in 0..planks {
+        n = cbox(mut s, n, roof_kind, cx - hx + 0.45 + i.to_f32() * 0.9, top_y + 0.09, cz, 1.2, 0.44, 0.08, hz + 0.25)
+    }
+    n
+}
+
+// Small house/store: warehouse shell + porch posts + crates inside.
+fn store_house(mut s: State, n0: u64, cx: f32, cz: f32, hx: f32, hz: f32, rows: u64, kind: f32, roof_kind: f32) -> u64 {
+    let n = warehouse(mut s, n0, cx, cz, hx, hz, rows, kind, roof_kind)
+    // Porch: two posts + awning slab in front (cannon side).
+    let top_y = 0.35 + rows.to_f32() * 0.42
+    n = cbox(mut s, n, KIND_WOOD, cx - hx - 0.9, 0.35 + top_y * 0.32, cz - hz + 0.3, 0.8, 0.09, top_y * 0.32, 0.09)
+    n = cbox(mut s, n, KIND_WOOD, cx - hx - 0.9, 0.35 + top_y * 0.32, cz + hz - 0.3, 0.8, 0.09, top_y * 0.32, 0.09)
+    n = cbox(mut s, n, roof_kind, cx - hx - 0.45, 0.35 + top_y * 0.66, cz, 1.0, 0.55, 0.07, hz)
+    n = crate_stack(mut s, n, cx + hx * 0.4, cz, 2, 2, false)
+    n
+}
+
+// Stacked shipping containers (big metal boxes) + crates between.
+fn container_stack(mut s: State, n0: u64, cx: f32, cz: f32, cols: u64, levels: u64, kind: f32) -> u64 {
+    let n = n0
+    for lv in 0..levels {
+        for col in 0..cols {
+            let z = cz + (col.to_f32() - (cols.to_f32() - 1.0) * 0.5) * 1.35
+            let xoff = if lv % 2 == 1 { 0.35 } else { 0.0 }
+            n = cbox(mut s, n, kind, cx + xoff, 0.35 + 0.62 + lv.to_f32() * 1.24, z, 3.4, 1.25, 0.60, 0.62)
+        }
+    }
+    n
+}
+
+// Timber/metal headframe or crane: 4 legs, top beams, hanging crate.
+fn gantry(mut s: State, n0: u64, cx: f32, cz: f32, half: f32, height: f32, kind: f32) -> u64 {
+    let n = n0
+    for sx in 0..2 {
+        for sz in 0..2 {
+            let x = cx + if sx == 0 { -half } else { half }
+            let z = cz + if sz == 0 { -half } else { half }
+            n = cbox(mut s, n, kind, x, 0.35 + height * 0.5, z, 1.4, 0.11, height * 0.5, 0.11)
+        }
+    }
+    let top_y = 0.35 + height
+    n = cbox(mut s, n, kind, cx, top_y + 0.12, cz - half, 1.6, half + 0.5, 0.12, 0.12)
+    n = cbox(mut s, n, kind, cx, top_y + 0.12, cz + half, 1.6, half + 0.5, 0.12, 0.12)
+    n = cbox(mut s, n, kind, cx - half, top_y + 0.12, cz, 1.6, 0.12, 0.12, half + 0.5)
+    n = cbox(mut s, n, kind, cx + half, top_y + 0.12, cz, 1.6, 0.12, 0.12, half + 0.5)
+    // Cross beam toward the cannon + hanging crate load.
+    n = cbox(mut s, n, kind, cx - half - 1.2, top_y + 0.12, cz, 1.8, 1.7, 0.12, 0.14)
+    n = cbox(mut s, n, KIND_WOOD, cx - half - 2.2, top_y - 0.75, cz, 2.0, 0.55, 0.55, 0.55)
+    n = cbox(mut s, n, KIND_METAL, cx - half - 2.2, top_y - 0.12, cz, 0.5, 0.05, 0.18, 0.05)
+    n
+}
+
+// Water tower / tank on legs: leg posts, tank ring of metal boxes,
+// plank roof. Tank bodies are boxes (physics is OBB-only).
+fn tank_tower(mut s: State, n0: u64, cx: f32, cz: f32, leg_h: f32, tank_r: f32) -> u64 {
+    let n = n0
+    for sx in 0..2 {
+        for sz in 0..2 {
+            let x = cx + if sx == 0 { -tank_r * 0.8 } else { tank_r * 0.8 }
+            let z = cz + if sz == 0 { -tank_r * 0.8 } else { tank_r * 0.8 }
+            n = cbox(mut s, n, KIND_WOOD, x, 0.35 + leg_h * 0.5, z, 1.2, 0.10, leg_h * 0.5, 0.10)
+        }
+    }
+    let tank_y = 0.35 + leg_h
+    for ring in 0..3 {
+        let y = tank_y + 0.45 + ring.to_f32() * 0.9
+        for i in 0..8 {
+            let a = i.to_f32() * 0.7854
+            n = cbox(mut s, n, KIND_METAL, cx + cosf(a) * tank_r, y, cz + sinf(a) * tank_r, 1.6, 0.42, 0.44, 0.42)
+        }
+        n = cbox(mut s, n, KIND_WOOD, cx, y - 0.44, cz, 1.4, tank_r, 0.06, tank_r)
+        n = cbox(mut s, n, KIND_METAL, cx, y, cz, 2.2, tank_r * 0.72, 0.44, tank_r * 0.72)
+    }
+    for i in 0..4 {
+        n = cbox(mut s, n, KIND_TILE, cx - tank_r + 0.4 + i.to_f32() * (tank_r * 0.55), tank_y + 2.85, cz, 1.0, tank_r * 0.3, 0.07, tank_r + 0.3)
+    }
+    n
+}
+
+fn build_chapter(mut s: State, level: f32) -> u64 {
+    let n: u64 = 0
+    let ch = chapter_of(level)
+    let local = local_of(level)
+    // Chapter palettes (body colours remapped in body_color).
+    let wall = if ch < 1.5 { KIND_BLOCK } else { KIND_BLOCK_GRAY }
+    let wall2 = if ch < 1.5 { KIND_BLOCK_GRAY } else { KIND_BLOCK }
+    let roof = if ch < 1.5 { KIND_TILE } else { KIND_TILE_GRAY }
+    if level == 104.0 {
+        // Desert bonus playground.
+        n = crate_stack(mut s, n, 7.0, -3.4, 4, 4, true)
+        n = tower(mut s, n, 10.6, 0.0, 2.0, 12, wall, roof)
+        n = store_house(mut s, n, 8.0, 3.9, 1.7, 1.9, 7, wall2, roof)
+        for i in 0..7 {
+            n = barrel_at(mut s, n, 5.6 + (i % 3).to_f32() * 2.2, -4.4 + i.to_f32() * 1.45)
+        }
+        n = barrel_at(mut s, n, 10.6, 0.0)
+        return n
+    }
+    if level == 105.0 {
+        // Port bonus playground.
+        n = container_stack(mut s, n, 7.5, -3.2, 3, 3, KIND_METAL)
+        n = gantry(mut s, n, 10.8, 1.8, 1.7, 5.2, KIND_METAL)
+        n = crate_stack(mut s, n, 6.4, 3.6, 4, 4, true)
+        for i in 0..7 {
+            n = barrel_at(mut s, n, 5.6 + (i % 3).to_f32() * 2.4, -0.6 + i.to_f32() * 0.9)
+        }
+        n = barrel_at(mut s, n, 12.2, -3.6)
+        return n
+    }
+    if ch < 1.5 {
+        // ---- Chapter 2: desert frontier ----
+        if local == 1.0 {
+            // Dusty Crates: crate stacks + adobe backdrop wall.
+            n = crate_stack(mut s, n, 7.0, -3.0, 3, 4, true)
+            n = crate_stack(mut s, n, 8.6, 0.2, 4, 4, true)
+            n = crate_stack(mut s, n, 7.0, 3.2, 3, 3, false)
+            n = wall_z(mut s, n, 11.4, -5.0, 5.0, 5, wall, 999.0, 1000.0, 0)
+            n = crate_stack(mut s, n, 10.0, 0.0, 2, 3, false)
+        } else if local == 2.0 {
+            // Adobe Wall: thick adobe, glass lookout, crates behind.
+            n = wall_z(mut s, n, 6.5, -5.5, 5.5, 10, wall, 999.0, 1000.0, 0)
+            n = glass_wall(mut s, n, 8.6, -3.3, 3.3, 4)
+            n = wall_z(mut s, n, 11.2, -4.0, 4.0, 7, wall2, -0.6, 0.6, 5)
+            n = crate_stack(mut s, n, 9.8, -2.6, 3, 4, true)
+            n = crate_stack(mut s, n, 9.8, 2.6, 3, 4, false)
+        } else if local == 3.0 {
+            // Frontier Store: adobe store + porch + side shed.
+            n = store_house(mut s, n, 9.0, -1.4, 2.6, 3.2, 8, wall, roof)
+            n = warehouse(mut s, n, 9.4, 3.9, 1.7, 1.7, 6, wall2, KIND_WOOD)
+            n = crate_stack(mut s, n, 5.8, 3.4, 3, 3, true)
+            n = barrel_at(mut s, n, 6.2, -4.6)
+        } else if local == 4.0 {
+            // Water Tower: tank on legs + adobe pump house.
+            n = tank_tower(mut s, n, 9.6, -2.4, 3.6, 1.55)
+            n = store_house(mut s, n, 8.6, 3.4, 2.0, 2.2, 7, wall, roof)
+            n = crate_stack(mut s, n, 6.2, -4.2, 3, 4, true)
+            n = crate_stack(mut s, n, 11.8, 0.6, 3, 3, false)
+            n = barrel_at(mut s, n, 7.0, 0.4)
+        } else if local == 5.0 {
+            // Grain Silos: twin silo towers + barn.
+            n = tower(mut s, n, 8.2, -3.2, 1.5, 17, wall2, roof)
+            n = tower(mut s, n, 8.2, 0.4, 1.5, 15, wall2, roof)
+            n = warehouse(mut s, n, 10.2, 3.8, 2.2, 2.0, 8, wall, KIND_WOOD)
+            n = crate_stack(mut s, n, 6.0, 3.8, 3, 4, true)
+            n = barrel_at(mut s, n, 8.2, -3.2)
+        } else if local == 6.0 {
+            // Mine Headframe: gantry + shaft house + ore crates.
+            n = gantry(mut s, n, 10.4, -1.8, 1.9, 6.0, KIND_WOOD)
+            n = warehouse(mut s, n, 9.2, 3.4, 2.4, 2.2, 8, wall, roof)
+            n = crate_stack(mut s, n, 6.4, -4.0, 4, 4, false)
+            n = crate_stack(mut s, n, 6.4, 0.8, 3, 5, true)
+            n = barrel_at(mut s, n, 10.4, -1.8)
+            n = barrel_at(mut s, n, 7.6, 4.8)
+        } else if local == 7.0 {
+            // Barrel Corral: fenced yard of barrels + barn.
+            n = warehouse(mut s, n, 10.6, 0.0, 2.6, 4.6, 8, wall, KIND_WOOD)
+            n = wall_z(mut s, n, 5.6, -5.2, 5.2, 4, KIND_WOOD, -0.6, 0.6, 3)
+            n = wall_x(mut s, n, -5.2, 5.6, 10.6, 5, KIND_WOOD)
+            n = wall_x(mut s, n, 5.2, 5.6, 10.6, 5, KIND_WOOD)
+            for i in 0..6 {
+                n = barrel_at(mut s, n, 7.0 + (i % 3).to_f32() * 1.5, -3.2 + (i / 3).to_f32() * 6.4)
+            }
+            n = barrel_at(mut s, n, 10.6, 0.0)
+            n = crate_stack(mut s, n, 8.8, 0.0, 3, 4, true)
+        } else if local == 8.0 {
+            // Main Street: three storefronts in a row.
+            n = store_house(mut s, n, 9.2, -4.1, 2.2, 1.9, 8, wall, roof)
+            n = store_house(mut s, n, 9.6, 0.0, 2.5, 2.0, 10, wall2, roof)
+            n = store_house(mut s, n, 9.2, 4.1, 2.2, 1.9, 8, wall, KIND_WOOD)
+            n = crate_stack(mut s, n, 6.0, -2.0, 3, 3, true)
+            n = crate_stack(mut s, n, 6.0, 2.2, 3, 4, false)
+            n = barrel_at(mut s, n, 7.2, 0.0)
+        } else if local == 9.0 {
+            // Canyon Fort: adobe curtain wall, towers, keep.
+            n = tower(mut s, n, 7.2, -4.0, 1.8, 13, wall, roof)
+            n = tower(mut s, n, 7.2, 4.0, 1.8, 13, wall, roof)
+            n = wall_z(mut s, n, 6.2, -2.5, 2.5, 11, wall, -0.6, 0.6, 7)
+            n = tower(mut s, n, 11.0, 0.0, 2.0, 15, wall2, roof)
+            n = wall_x(mut s, n, -5.6, 6.2, 12.4, 8, wall)
+            n = wall_x(mut s, n, 5.6, 6.2, 12.4, 8, wall)
+            n = barrel_at(mut s, n, 8.8, -1.8)
+            n = barrel_at(mut s, n, 8.8, 1.8)
+            n = crate_stack(mut s, n, 9.8, 0.0, 3, 4, true)
+        } else if local == 10.0 {
+            // Train Depot: long warehouse, water tower, freight.
+            n = warehouse(mut s, n, 10.4, -1.6, 2.8, 4.4, 10, wall2, roof)
+            n = tank_tower(mut s, n, 7.4, 4.0, 3.2, 1.35)
+            n = crate_stack(mut s, n, 6.2, -4.4, 4, 5, true)
+            n = crate_stack(mut s, n, 6.2, -0.6, 3, 4, false)
+            n = container_stack(mut s, n, 12.0, 4.2, 2, 2, KIND_WOOD)
+            n = barrel_at(mut s, n, 10.4, -1.6)
+            n = barrel_at(mut s, n, 8.6, 1.8)
+        } else if local == 11.0 {
+            // Adobe Citadel: twin keeps behind a high wall.
+            n = wall_z(mut s, n, 5.8, -5.8, 5.8, 11, wall, -0.6, 0.6, 7)
+            n = tower(mut s, n, 9.4, -3.4, 1.9, 12, wall, roof)
+            n = tower(mut s, n, 9.4, 3.4, 1.9, 12, wall2, roof)
+            n = tower(mut s, n, 12.0, 0.0, 1.7, 14, wall, roof)
+            n = wall_x(mut s, n, -5.8, 5.8, 13.2, 7, wall2)
+            n = wall_x(mut s, n, 5.8, 5.8, 13.2, 7, wall2)
+            n = barrel_at(mut s, n, 7.6, -1.6)
+            n = barrel_at(mut s, n, 7.6, 1.6)
+            n = barrel_at(mut s, n, 10.8, 0.0)
+            n = crate_stack(mut s, n, 9.4, 0.0, 3, 5, true)
+        } else {
+            // Frontier Fortress finale: everything, bigger.
+            n = tower(mut s, n, 6.8, -4.4, 1.8, 9, wall, roof)
+            n = tower(mut s, n, 6.8, 4.4, 1.8, 9, wall, roof)
+            n = tower(mut s, n, 6.8, 0.0, 1.6, 8, wall2, roof)
+            n = wall_z(mut s, n, 5.4, -3.0, 3.0, 10, wall, 999.0, 1000.0, 0)
+            n = tower(mut s, n, 11.0, 0.0, 2.1, 10, wall2, roof)
+            n = warehouse(mut s, n, 10.8, -4.2, 1.9, 1.7, 5, wall, KIND_WOOD)
+            n = warehouse(mut s, n, 10.8, 4.2, 1.9, 1.7, 5, wall, KIND_WOOD)
+            n = wall_x(mut s, n, -6.0, 5.4, 13.2, 3, wall)
+            n = wall_x(mut s, n, 6.0, 5.4, 13.2, 3, wall)
+            n = barrel_at(mut s, n, 8.6, -2.4)
+            n = barrel_at(mut s, n, 8.6, 2.4)
+            n = barrel_at(mut s, n, 11.0, 0.0)
+            n = barrel_at(mut s, n, 12.4, -4.2)
+            n = barrel_at(mut s, n, 12.4, 4.2)
+            n = crate_stack(mut s, n, 9.2, 0.0, 3, 5, true)
+        }
+    } else {
+        // ---- Chapter 3: industrial port ----
+        if local == 1.0 {
+            // Container Yard: stacks + crates + low wall.
+            n = container_stack(mut s, n, 8.0, -3.4, 3, 3, KIND_METAL)
+            n = container_stack(mut s, n, 8.0, 1.4, 3, 2, KIND_METAL)
+            n = crate_stack(mut s, n, 6.2, 4.2, 4, 4, true)
+            n = wall_z(mut s, n, 11.6, -5.0, 5.0, 6, wall, 999.0, 1000.0, 0)
+            n = crate_stack(mut s, n, 10.2, 0.0, 3, 4, false)
+        } else if local == 2.0 {
+            // Warehouse Row: two warehouses, containers between.
+            n = warehouse(mut s, n, 9.4, -3.4, 2.6, 2.3, 9, wall, roof)
+            n = warehouse(mut s, n, 9.8, 3.6, 2.8, 2.1, 10, wall2, roof)
+            n = container_stack(mut s, n, 6.6, 0.2, 2, 3, KIND_METAL)
+            n = crate_stack(mut s, n, 12.4, 0.0, 3, 4, true)
+            n = barrel_at(mut s, n, 9.4, -3.4)
+        } else if local == 3.0 {
+            // Crane Dock: gantry crane over container stacks.
+            n = gantry(mut s, n, 10.2, -1.6, 2.0, 6.4, KIND_METAL)
+            n = container_stack(mut s, n, 8.4, 3.6, 3, 3, KIND_METAL)
+            n = warehouse(mut s, n, 11.4, 3.8, 1.8, 1.9, 8, wall, roof)
+            n = crate_stack(mut s, n, 6.2, -4.2, 4, 4, true)
+            n = crate_stack(mut s, n, 6.6, 0.6, 3, 5, false)
+            n = barrel_at(mut s, n, 10.2, -1.6)
+        } else if local == 4.0 {
+            // Silo Farm: three silos + conveyor house.
+            n = tower(mut s, n, 8.6, -3.8, 1.5, 17, wall, roof)
+            n = tower(mut s, n, 8.6, -0.4, 1.5, 19, wall, roof)
+            n = tower(mut s, n, 8.6, 3.0, 1.5, 15, wall2, roof)
+            n = warehouse(mut s, n, 11.6, 4.4, 1.7, 1.6, 6, wall2, KIND_METAL)
+            n = crate_stack(mut s, n, 6.2, 4.6, 3, 4, true)
+            n = barrel_at(mut s, n, 8.6, -0.4)
+        } else if local == 5.0 {
+            // Factory Floor: big warehouse + chimney + crates.
+            n = warehouse(mut s, n, 9.8, -1.2, 3.2, 4.2, 11, wall, roof)
+            n = tower(mut s, n, 11.8, 4.2, 1.0, 22, wall2, KIND_METAL)
+            n = container_stack(mut s, n, 6.4, 4.0, 2, 2, KIND_METAL)
+            n = crate_stack(mut s, n, 9.8, -1.2, 3, 4, true)
+            n = barrel_at(mut s, n, 8.4, -3.4)
+            n = barrel_at(mut s, n, 11.2, 0.8)
+        } else if local == 6.0 {
+            // Refinery: tank towers, pipes, barrel farm.
+            n = tank_tower(mut s, n, 8.4, -3.6, 2.2, 1.7)
+            n = tank_tower(mut s, n, 8.4, 0.6, 2.2, 1.7)
+            n = tank_tower(mut s, n, 11.6, -1.4, 2.6, 1.5)
+            n = warehouse(mut s, n, 10.8, 4.0, 2.2, 2.0, 8, wall, KIND_METAL)
+            for i in 0..4 {
+                n = cbox(mut s, n, KIND_METAL, 8.4, 3.4, -2.6 + i.to_f32() * 1.15, 1.2, 0.16, 0.16, 0.62)
+            }
+            // Spread out: one chain must not clear the refinery.
+            n = barrel_at(mut s, n, 6.2, 3.6)
+            n = barrel_at(mut s, n, 7.8, 4.6)
+            n = barrel_at(mut s, n, 10.2, -4.4)
+            n = barrel_at(mut s, n, 12.8, 3.2)
+            n = barrel_at(mut s, n, 6.0, -1.6)
+            n = crate_stack(mut s, n, 12.4, 1.2, 3, 4, false)
+        } else if local == 7.0 {
+            // Port Fortress: curtain wall, container bastions, keep.
+            n = container_stack(mut s, n, 6.8, -4.4, 2, 4, KIND_METAL)
+            n = container_stack(mut s, n, 6.8, 4.4, 2, 4, KIND_METAL)
+            n = wall_z(mut s, n, 6.2, -2.6, 2.6, 12, wall, -0.6, 0.6, 7)
+            n = tower(mut s, n, 11.0, 0.0, 2.0, 16, wall2, roof)
+            n = wall_x(mut s, n, -5.8, 6.2, 12.6, 9, wall)
+            n = wall_x(mut s, n, 5.8, 6.2, 12.6, 9, wall)
+            n = barrel_at(mut s, n, 8.8, -1.8)
+            n = barrel_at(mut s, n, 8.8, 1.8)
+            n = crate_stack(mut s, n, 9.8, 0.0, 3, 5, true)
+        } else if local == 8.0 {
+            // Steel Towers: twin metal-clad towers + bridge.
+            n = tower(mut s, n, 8.4, -3.2, 1.9, 18, wall2, KIND_METAL)
+            n = tower(mut s, n, 8.4, 3.2, 1.9, 18, wall2, KIND_METAL)
+            for i in 0..7 {
+                n = cbox(mut s, n, KIND_METAL, 8.4, 0.35 + 18.0 * 0.42 + 0.28, -1.65 + i.to_f32() * 0.55, 1.2, 0.9, 0.08, 0.26)
+            }
+            n = glass_wall(mut s, n, 5.8, -2.2, 2.2, 4)
+            n = crate_stack(mut s, n, 8.4, 0.0, 3, 5, true)
+            n = barrel_at(mut s, n, 8.4, -3.2)
+            n = barrel_at(mut s, n, 8.4, 3.2)
+        } else if local == 9.0 {
+            // Chemical Plant: silos, warehouse, barrel stores.
+            n = tower(mut s, n, 8.8, -4.0, 1.5, 20, wall, roof)
+            n = tower(mut s, n, 8.8, -0.8, 1.5, 18, wall2, roof)
+            n = warehouse(mut s, n, 10.6, 3.4, 2.6, 2.6, 10, wall, KIND_METAL)
+            n = gantry(mut s, n, 12.0, -3.6, 1.5, 5.6, KIND_METAL)
+            for i in 0..6 {
+                n = barrel_at(mut s, n, 6.4 + (i % 3).to_f32() * 1.5, 2.6 + (i / 3).to_f32() * 1.8)
+            }
+            n = barrel_at(mut s, n, 10.6, 3.4)
+            n = crate_stack(mut s, n, 7.0, 0.8, 3, 4, true)
+        } else if local == 10.0 {
+            // Harbor Keep: fortress + crane + containers.
+            n = tower(mut s, n, 7.2, -4.2, 1.9, 14, wall, roof)
+            n = tower(mut s, n, 7.2, 4.2, 1.9, 14, wall, roof)
+            n = wall_z(mut s, n, 6.2, -2.6, 2.6, 11, wall2, -0.6, 0.6, 7)
+            n = tower(mut s, n, 11.2, -1.4, 2.0, 14, wall, roof)
+            n = gantry(mut s, n, 11.4, 3.6, 1.6, 5.8, KIND_METAL)
+            n = wall_x(mut s, n, -6.0, 6.2, 13.0, 7, wall)
+            n = wall_x(mut s, n, 6.0, 6.2, 13.0, 7, wall)
+            n = container_stack(mut s, n, 9.2, 1.8, 2, 3, KIND_METAL)
+            n = barrel_at(mut s, n, 8.8, -2.0)
+            n = barrel_at(mut s, n, 11.2, -1.4)
+            n = crate_stack(mut s, n, 9.6, -3.8, 3, 4, true)
+        } else if local == 11.0 {
+            // Industrial Citadel: high wall, twin keeps, silo.
+            n = wall_z(mut s, n, 5.8, -5.8, 5.8, 10, wall, -0.6, 0.6, 7)
+            n = tower(mut s, n, 9.6, -3.6, 1.9, 12, wall2, roof)
+            n = tower(mut s, n, 9.6, 3.6, 1.9, 12, wall, roof)
+            n = tower(mut s, n, 12.2, 0.0, 1.6, 15, wall, KIND_METAL)
+            n = wall_x(mut s, n, -5.8, 5.8, 13.4, 6, wall2)
+            n = wall_x(mut s, n, 5.8, 5.8, 13.4, 6, wall2)
+            n = barrel_at(mut s, n, 7.8, -1.8)
+            n = barrel_at(mut s, n, 7.8, 1.8)
+            n = barrel_at(mut s, n, 9.6, 0.0)
+            n = crate_stack(mut s, n, 9.6, 0.0, 3, 5, true)
+        } else {
+            // Port Authority finale: everything, biggest.
+            n = tower(mut s, n, 6.8, -4.5, 1.8, 10, wall, roof)
+            n = tower(mut s, n, 6.8, 4.5, 1.8, 10, wall, roof)
+            n = container_stack(mut s, n, 6.6, 0.0, 3, 4, KIND_METAL)
+            n = wall_z(mut s, n, 5.4, -3.0, 3.0, 9, wall2, 999.0, 1000.0, 0)
+            n = tower(mut s, n, 11.2, 0.0, 2.1, 12, wall2, roof)
+            n = warehouse(mut s, n, 10.8, -4.3, 1.9, 1.7, 6, wall, KIND_METAL)
+            n = warehouse(mut s, n, 10.8, 4.3, 1.9, 1.7, 6, wall, KIND_METAL)
+            n = wall_x(mut s, n, -6.1, 5.4, 13.4, 3, wall)
+            n = wall_x(mut s, n, 6.1, 5.4, 13.4, 3, wall)
+            n = barrel_at(mut s, n, 8.8, -2.5)
+            n = barrel_at(mut s, n, 8.8, 2.5)
+            n = barrel_at(mut s, n, 11.2, 0.0)
+            n = barrel_at(mut s, n, 12.6, -4.3)
+            n = barrel_at(mut s, n, 12.6, 4.3)
+            n = crate_stack(mut s, n, 9.4, 0.0, 3, 5, true)
+        }
+    }
+    n
+}
+
 fn build_campaign(mut s: State, level: f32) -> u64 {
     let n: u64 = 0
-    if level == 1.0 {
+    if chapter_of(level) > 0.0 {
+        n = build_chapter(mut s, level)
+    } else if level == 1.0 {
         // Crate Yard: wood crates, glass on top.
         n = crate_stack(mut s, n, 7.0, -3.0, 3, 3, true)
         n = crate_stack(mut s, n, 8.6, 0.0, 3, 4, true)
@@ -1528,7 +1922,8 @@ fn fire(mut s: State) {
     s.balls[o + 6] = 1.0
     s.balls[o + 7] = 0.0
     s.balls[o + 8] = s.header[12]
-    s.balls[o + 9] = if s.header[12] > 1.5 { 16.0 } else if s.header[12] > 0.5 { 38.0 } else { BALL_MASS }
+    // 0016: heavy ball retired; only standard + explosive exist.
+    s.balls[o + 9] = if s.header[12] > 1.5 { 16.0 } else { BALL_MASS }
     // Muzzle smoke + sparks + dust ring
     burst(mut s, s.balls[o + 0], s.balls[o + 1], s.balls[o + 2], 42, 2.2, 1.9, 0.52, 0.50, 0.48, 0.45, 0.9, -0.30)
     burst(mut s, s.balls[o + 0], s.balls[o + 1], s.balls[o + 2], 28, 8.0, 0.4, 0.13, 1.0, 0.68, 0.24, 0.0, 0.65)
@@ -1539,28 +1934,35 @@ fn weld_hardness(kind: f32) -> f32 {
     if kind == WELD_PUTTY { 6.0 } else if kind == WELD_NAIL { 8.5 } else if kind == WELD_MORTAR { 11.5 } else if kind == WELD_JOINERY { 13.5 } else if kind == WELD_FOOTING { 14.5 } else { 16.5 }
 }
 
-fn explode(mut s: State, bx: f32, by: f32, bz: f32) {
-    // x10 explosion (0014): blast radius 5.2 -> 8.4 (1.62x radius
-    // = ~4.2x volume), impulse coefficient 15 -> 48, welds cut by
-    // blast pressure vs hardness, glass/drywall/tile destroyed in
-    // the core, other barrels chain with distance fuse delays.
-    // Impulse 15 -> 48 (3.2x velocity = ~10x KE per body).
-    // Visual: a growing spherical blast — 520 fire particles on a
+fn explode(mut s: State, bx: f32, by: f32, bz: f32, strength: f32) {
+    // x10 explosion (0014) at strength 1.0 = explosive ball: blast
+    // radius 8.4, impulse coefficient 48, welds cut by blast
+    // pressure vs hardness, glass/drywall/tile destroyed in the
+    // core, other barrels chain with distance fuse delays.
+    // 0016: barrels detonate at strength 0.5 — half the blast
+    // ENERGY. Impulse scales sqrt(strength) (KE ~ v^2), radius
+    // scales ~strength^(1/3) (volume), weld-cut/material/chain
+    // pressure thresholds scale 1/strength. Anton: barrels were
+    // chain-clearing whole structures (72-96% from one barrel);
+    // the premium explosive ball keeps full strength.
+    // Visual: a growing spherical blast — fire particles on a
     // sphere shell expanding outward, cooling core, smoke column,
     // sparks, debris, ground dust ring, fast shockwave ring.
     // Warm colours only, never a white splash.
-    s.header[8] = clampf(s.header[8] + 0.65, 0.0, 0.95)
-    s.header[11] = 0.32
+    let vscale = sqrtf(strength)
+    let radius = 8.4 * (0.68 + 0.32 * strength)
+    s.header[8] = clampf(s.header[8] + 0.65 * (0.55 + 0.45 * strength), 0.0, 0.95)
+    s.header[11] = 0.32 * (0.6 + 0.4 * strength)
     spawn_ring(mut s, bx, by - 0.4, bz, 0.0)
     // Flash: fast, short, warm (never white).
-    burst(mut s, bx, by, bz, 70, 20.0, 0.30, 1.6, 1.0, 0.70, 0.32, 1.0, 0.85)
+    burst(mut s, bx, by, bz, (70.0 * (0.55 + 0.45 * strength)).to_u64(), 20.0 * (0.8 + 0.2 * strength), 0.30, 1.6, 1.0, 0.70, 0.32, 1.0, 0.85)
     // Spherical blast shell: uniform directions, near-equal speed,
     // so the fire front reads as a growing sphere before drag and
     // buoyancy billow it into a mushroom.
-    for i in 0..520 {
+    for i in 0..(520.0 * (0.55 + 0.45 * strength)).to_u64() {
         let a = rand_range(mut s, 0.0, 6.28318)
         let e = rand_range(mut s, -1.0, 1.0)
-        let sp = rand_range(mut s, 15.0, 21.0)
+        let sp = rand_range(mut s, 15.0, 21.0) * (0.8 + 0.2 * strength)
         let horiz = sqrtf(clampf(1.0 - e * e, 0.0, 1.0))
         let dx = cosf(a) * horiz
         let dz = sinf(a) * horiz
@@ -1569,7 +1971,7 @@ fn explode(mut s: State, bx: f32, by: f32, bz: f32) {
             rand_range(mut s, 0.55, 0.95), rand_range(mut s, 1.1, 1.9), 1.0, 0.55, 0.18, 1.8)
     }
     // Fireball core.
-    for i in 0..300 {
+    for i in 0..(300.0 * (0.55 + 0.45 * strength)).to_u64() {
         let a = rand_range(mut s, 0.0, 6.28318)
         let e = rand_range(mut s, -0.85, 1.0)
         let sp = rand_range(mut s, 2.0, 9.0)
@@ -1579,23 +1981,22 @@ fn explode(mut s: State, bx: f32, by: f32, bz: f32) {
             rand_range(mut s, 0.8, 1.5), rand_range(mut s, 1.2, 2.2), 1.0, 0.55, 0.18, 1.8)
     }
     // Rising smoke column.
-    for i in 0..150 {
+    for i in 0..(150.0 * (0.6 + 0.4 * strength)).to_u64() {
         spawn_particle(mut s, bx + rand_range(mut s, -0.8, 0.8), by + rand_range(mut s, -0.2, 1.0), bz + rand_range(mut s, -0.8, 0.8),
             rand_range(mut s, -1.1, 1.1), rand_range(mut s, 3.6, 6.8), rand_range(mut s, -1.1, 1.1),
             rand_range(mut s, 3.0, 5.2), rand_range(mut s, 1.3, 2.3), 0.17, 0.16, 0.15, -0.46)
     }
     // Ballistic sparks + debris chunks (alpha 1.0 = heavy gravity).
-    burst(mut s, bx, by, bz, 180, 26.0, 0.9, 0.10, 1.0, 0.80, 0.38, 3.0, 0.85)
-    burst(mut s, bx, by, bz, 100, 15.0, 1.9, 0.19, 0.32, 0.24, 0.18, 5.5, 1.0)
+    burst(mut s, bx, by, bz, (180.0 * (0.55 + 0.45 * strength)).to_u64(), 26.0 * (0.8 + 0.2 * strength), 0.9, 0.10, 1.0, 0.80, 0.38, 3.0, 0.85)
+    burst(mut s, bx, by, bz, (100.0 * (0.55 + 0.45 * strength)).to_u64(), 15.0 * (0.8 + 0.2 * strength), 1.9, 0.19, 0.32, 0.24, 0.18, 5.5, 1.0)
     // Ground dust ring rolling outward.
-    for i in 0..110 {
+    for i in 0..(110.0 * (0.6 + 0.4 * strength)).to_u64() {
         let a = i.to_f32() / 110.0 * 6.28318 + rand_range(mut s, -0.04, 0.04)
-        let sp = rand_range(mut s, 5.0, 10.0)
+        let sp = rand_range(mut s, 5.0, 10.0) * (0.8 + 0.2 * strength)
         spawn_particle(mut s, bx + cosf(a) * 1.2, 0.45, bz + sinf(a) * 1.2,
             cosf(a) * sp, rand_range(mut s, 0.3, 1.1), sinf(a) * sp,
             rand_range(mut s, 1.6, 2.8), rand_range(mut s, 0.7, 1.3), 0.52, 0.46, 0.38, -0.30)
     }
-    let radius: f32 = 8.4
     // Blast pressure cuts welds by hardness (weakest kinds furthest).
     let nb = s.header[19].to_u64()
     for bi in 0..nb {
@@ -1611,7 +2012,7 @@ fn explode(mut s: State, bx: f32, by: f32, bz: f32) {
             let d = sqrtf(mx * mx + my * my + mz * mz)
             if d < radius {
                 let fall = 1.0 - d / radius
-                if fall > weld_hardness(s.bonds[bo + 7]) / 22.0 {
+                if fall > weld_hardness(s.bonds[bo + 7]) / (22.0 * (0.7 + 0.3 * strength)) {
                     s.bonds[bo + 6] = 0.0
                     wake(mut s, a)
                     wake(mut s, b)
@@ -1628,24 +2029,24 @@ fn explode(mut s: State, bx: f32, by: f32, bz: f32) {
             let d = sqrtf(dx * dx + dy * dy + dz * dz)
             if d < radius && d > 0.001 {
                 let fall = 1.0 - d / radius
-                let impulse = 48.0 * fall * sqrtf(fall) / s.bodies[o + 14]
+                let impulse = 48.0 * vscale * fall * sqrtf(fall) / s.bodies[o + 14]
                 s.bodies[o + 3] += dx / d * impulse
                 s.bodies[o + 4] += (dy / d * 0.7 + 0.55) * impulse
                 s.bodies[o + 5] += dz / d * impulse
-                s.bodies[o + 10] += rand_range(mut s, -6.0, 6.0) * fall
-                s.bodies[o + 11] += rand_range(mut s, -6.0, 6.0) * fall
-                s.bodies[o + 12] += rand_range(mut s, -6.0, 6.0) * fall
+                s.bodies[o + 10] += rand_range(mut s, -6.0, 6.0) * fall * vscale
+                s.bodies[o + 11] += rand_range(mut s, -6.0, 6.0) * fall * vscale
+                s.bodies[o + 12] += rand_range(mut s, -6.0, 6.0) * fall * vscale
                 s.bodies[o + 19] = 0.35
                 wake(mut s, i)
-                if s.bodies[o + 13] == KIND_BARREL && s.bodies[o + 18] <= 0.0 && fall > 0.45 {
+                if s.bodies[o + 13] == KIND_BARREL && s.bodies[o + 18] <= 0.0 && fall > 0.45 / (0.8 + 0.2 * strength) {
                     // Chain reaction: fuse grows with distance.
                     s.bodies[o + 18] = 0.06 + 0.30 * (d / radius)
                 }
-                if is_glass(s.bodies[o + 13]) && fall > 0.18 {
+                if is_glass(s.bodies[o + 13]) && fall > 0.18 / (0.75 + 0.25 * strength) {
                     shatter(mut s, i)
-                } else if (s.bodies[o + 13] == KIND_DRYWALL || is_tile(s.bodies[o + 13])) && fall > 0.52 {
+                } else if (s.bodies[o + 13] == KIND_DRYWALL || is_tile(s.bodies[o + 13])) && fall > 0.52 / (0.75 + 0.25 * strength) {
                     clear_body(mut s, i, points_for(s.bodies[o + 13]))
-                } else if (s.bodies[o + 13] == KIND_TRIM || s.bodies[o + 13] == KIND_SHUTTER) && fall > 0.68 {
+                } else if (s.bodies[o + 13] == KIND_TRIM || s.bodies[o + 13] == KIND_SHUTTER) && fall > 0.68 / (0.75 + 0.25 * strength) {
                     clear_body(mut s, i, points_for(s.bodies[o + 13]))
                 }
             }
@@ -2332,7 +2733,7 @@ fn step_physics(mut s: State, dt: f32) {
                     let by = s.bodies[o + 1]
                     let bz = s.bodies[o + 2]
                     clear_body(mut s, i, points_for(KIND_BARREL))
-                    explode(mut s, bx, by, bz)
+                    explode(mut s, bx, by, bz, 0.5)
                 }
             }
         }
@@ -2355,7 +2756,7 @@ fn step_physics(mut s: State, dt: f32) {
                 let impact = -s.balls[bo + 4]
                 if s.balls[bo + 8] > 1.5 && impact > 3.0 {
                     s.balls[bo + 6] = 0.0
-                    explode(mut s, s.balls[bo + 0], floor + 0.5, s.balls[bo + 2])
+                    explode(mut s, s.balls[bo + 0], floor + 0.5, s.balls[bo + 2], 1.0)
                 }
                 s.balls[bo + 4] = impact * 0.34
                 s.balls[bo + 3] *= 0.68
@@ -2929,10 +3330,11 @@ fn step_physics(mut s: State, dt: f32) {
                                         }
                                         impact_effects(mut s, i, -vn, px, py, pz)
                                         if s.balls[bo + 8] > 1.5 && vn < -3.0 {
-                                            // Explosive ball (0015): full
-                                            // 0014 blast on first hard contact.
+                                            // Explosive ball (0015/0016):
+                                            // full-strength blast on first
+                                            // hard contact (barrels are 0.5).
                                             s.balls[bo + 6] = 0.0
-                                            explode(mut s, px, py, pz)
+                                            explode(mut s, px, py, pz, 1.0)
                                         }
                                         if s.bodies[o + 13] == KIND_BARREL && vn < -5.5 && s.bodies[o + 18] <= 0.0 {
                                             s.bodies[o + 18] = 0.05
@@ -3135,7 +3537,7 @@ fn arm_bonds(mut s: State) {
         // 0013: ~0.96/1.05 factors (was 1.0/1.22) compensates the stronger rubble
         // settle (damping/caps/sleep) so scan destruction stays
         // comparable to 0012 instead of the house getting tougher.
-        let lvl_factor = if is_photo(s.header[25]) { 0.92 } else if is_florida(s.header[25]) { 0.84 } else if s.header[25] > 100.0 { 0.86 } else { clampf(0.60 + s.header[25] * 0.022, 0.62, 0.88) }
+        let lvl_factor = if is_photo(s.header[25]) { 0.92 } else if is_florida(s.header[25]) { 0.84 } else if s.header[25] > 100.0 { 0.86 } else { clampf(0.60 + local_of(s.header[25]) * 0.022 + chapter_of(s.header[25]) * 0.015, 0.62, 0.95) }
         let break_err = clampf((weld_floor(wk) + weld_margin(wk) * load) * lvl_factor, weld_floor(wk), weld_cap(wk) * lvl_factor)
         s.bonds[bo + 8] = break_err
         s.bonds[bo + 9] = if weld_is_plastic(wk) { break_err * 0.55 } else { break_err }
@@ -3185,7 +3587,7 @@ fn emit_instance(mut p: Packet, mut counts: [u64; 6], mesh: f32, x: f32, y: f32,
     p.instances[o + 15] = mat
 }
 
-fn body_color(kind: f32, flash: f32, idx: u64, mut out: [f32; 4]) {
+fn body_color(kind: f32, flash: f32, idx: u64, chapter: f32, mut out: [f32; 4]) {
     if kind == KIND_WOOD {
         out[0] = 0.66
         out[1] = 0.48
@@ -3283,6 +3685,21 @@ fn body_color(kind: f32, flash: f32, idx: u64, mut out: [f32; 4]) {
         out[2] = 0.74
         out[3] = 1.0
     }
+    // Chapter palette remap (0016): same kinds, different scene.
+    // Desert: adobe/sand/clay. Port: blue-gray concrete, rust.
+    if chapter > 0.5 && chapter < 1.5 {
+        if kind == KIND_BLOCK { out[0] = 0.80; out[1] = 0.60; out[2] = 0.42 }
+        else if kind == KIND_BLOCK_GRAY { out[0] = 0.88; out[1] = 0.74; out[2] = 0.55 }
+        else if kind == KIND_TILE || kind == KIND_TILE_GRAY { out[0] = 0.62; out[1] = 0.34; out[2] = 0.22 }
+        else if kind == KIND_WOOD { out[0] = 0.55; out[1] = 0.40; out[2] = 0.26 }
+        else if kind == KIND_DRYWALL { out[0] = 0.85; out[1] = 0.76; out[2] = 0.62 }
+    } else if chapter > 1.5 {
+        if kind == KIND_BLOCK { out[0] = 0.55; out[1] = 0.60; out[2] = 0.66 }
+        else if kind == KIND_BLOCK_GRAY { out[0] = 0.68; out[1] = 0.70; out[2] = 0.72 }
+        else if kind == KIND_TILE || kind == KIND_TILE_GRAY { out[0] = 0.52; out[1] = 0.37; out[2] = 0.30 }
+        else if kind == KIND_WOOD { out[0] = 0.50; out[1] = 0.44; out[2] = 0.38 }
+        else if kind == KIND_METAL && hash01(idx.to_f32() * 3.71) < 0.35 { out[0] = 0.62; out[1] = 0.42; out[2] = 0.30 }
+    }
     // Stable per-piece variation baked from the body index (does not
     // change as the piece moves, unlike a world-position hash).
     let var = 0.90 + hash01(idx.to_f32() * 12.9898) * 0.20
@@ -3299,14 +3716,72 @@ fn slab_glow_y() -> f32 { 2.42 }
 fn build_packet(mut s: State, mut p: Packet) {
     let counts: [u64; 6] = [0, 0, 0, 0, 0, 0]
     let t = s.header[0]
-    // Sea + island
-    emit_instance(mut p, mut counts, MESH_PLANE, 0.0, SEA_Y, 0.0, 340.0, 1.0, 340.0, 0.0, 0.0, 0.0, 1.0, 0.04, 0.25, 0.44, 0.94, MAT_WATER)
-    emit_instance(mut p, mut counts, MESH_CYLINDER, 0.0, -1.85, 0.0, 31.6, 3.4, 22.1, 0.0, 0.0, 0.0, 1.0, 0.45, 0.38, 0.30, 1.0, MAT_ROCK)
-    emit_instance(mut p, mut counts, MESH_CYLINDER, 0.0, 0.02, 0.0, 31.0, 0.4, 21.5, 0.0, 0.0, 0.0, 1.0, 0.23, 0.47, 0.23, 1.0, MAT_GRASS)
+    let ch = chapter_of(s.header[25])
+    // Sea + island, per chapter scene (0016): Florida water/grass,
+    // desert sand plain/mesa rock, port dark water/concrete apron.
+    if ch < 0.5 {
+        emit_instance(mut p, mut counts, MESH_PLANE, 0.0, SEA_Y, 0.0, 340.0, 1.0, 340.0, 0.0, 0.0, 0.0, 1.0, 0.04, 0.25, 0.44, 0.94, MAT_WATER)
+        emit_instance(mut p, mut counts, MESH_CYLINDER, 0.0, -1.85, 0.0, 31.6, 3.4, 22.1, 0.0, 0.0, 0.0, 1.0, 0.45, 0.38, 0.30, 1.0, MAT_ROCK)
+        emit_instance(mut p, mut counts, MESH_CYLINDER, 0.0, 0.02, 0.0, 31.0, 0.4, 21.5, 0.0, 0.0, 0.0, 1.0, 0.23, 0.47, 0.23, 1.0, MAT_GRASS)
+    } else if ch < 1.5 {
+        emit_instance(mut p, mut counts, MESH_PLANE, 0.0, SEA_Y + 0.9, 0.0, 340.0, 1.0, 340.0, 0.0, 0.0, 0.0, 1.0, 0.78, 0.63, 0.43, 1.0, MAT_PLAIN)
+        emit_instance(mut p, mut counts, MESH_CYLINDER, 0.0, -1.85, 0.0, 31.6, 3.4, 22.1, 0.0, 0.0, 0.0, 1.0, 0.62, 0.44, 0.32, 1.0, MAT_ROCK)
+        emit_instance(mut p, mut counts, MESH_CYLINDER, 0.0, 0.02, 0.0, 31.0, 0.4, 21.5, 0.0, 0.0, 0.0, 1.0, 0.80, 0.65, 0.45, 1.0, MAT_PLAIN)
+        // Distant mesas on the horizon.
+        for mi in 0..5 {
+            // Behind the structure only, hazy and low.
+            let mx = 62.0 + mi.to_f32() * 16.0
+            let mz = -64.0 + mi.to_f32() * 32.0
+            let mh = 6.0 + (mi % 3).to_f32() * 2.5
+            if absf(mz) > 14.0 {
+                emit_instance(mut p, mut counts, MESH_BOX, mx, mh * 0.5 - 3.6, mz, 34.0, mh, 20.0, 0.0, 0.0, 0.0, 1.0, 0.74, 0.56, 0.43, 1.0, MAT_ROCK)
+                emit_instance(mut p, mut counts, MESH_BOX, mx + 4.0, mh - 3.4, mz, 20.0, mh * 0.55, 14.0, 0.0, 0.0, 0.0, 1.0, 0.70, 0.51, 0.39, 1.0, MAT_ROCK)
+            }
+        }
+        // Cacti + dry rocks around the yard.
+        for ci in 0..10 {
+            let cx2 = -13.0 + hash01(ci.to_f32() * 6.13) * 28.0
+            let cz2 = if ci % 2 == 0 { 8.2 + hash01(ci.to_f32() * 3.7) * 2.4 } else { -8.2 - hash01(ci.to_f32() * 3.7) * 2.4 }
+            let chh = 1.5 + hash01(ci.to_f32() * 9.1) * 1.1
+            emit_instance(mut p, mut counts, MESH_CYLINDER, cx2, 0.22 + chh * 0.5, cz2, 0.42, chh, 0.42, 0.0, 0.0, 0.0, 1.0, 0.24, 0.48, 0.28, 1.0, MAT_LEAF)
+            emit_instance(mut p, mut counts, MESH_CYLINDER, cx2 + 0.42, 0.22 + chh * 0.72, cz2, 0.26, chh * 0.42, 0.26, 0.0, 0.0, 0.0, 1.0, 0.24, 0.48, 0.28, 1.0, MAT_LEAF)
+            emit_instance(mut p, mut counts, MESH_CYLINDER, cx2 + 0.24, 0.22 + chh * 0.55, cz2, 0.44, 0.24, 0.24, 0.0, 0.0, sinf(1.5708 / 2.0), cosf(1.5708 / 2.0), 0.24, 0.48, 0.28, 1.0, MAT_LEAF)
+            emit_instance(mut p, mut counts, MESH_CONE, cx2 + 1.3, 0.45, cz2 + 0.8, 0.9, 0.8, 0.9, 0.0, 0.0, 0.0, 1.0, 0.66, 0.52, 0.40, 1.0, MAT_ROCK)
+        }
+    } else {
+        emit_instance(mut p, mut counts, MESH_PLANE, 0.0, SEA_Y, 0.0, 340.0, 1.0, 340.0, 0.0, 0.0, 0.0, 1.0, 0.05, 0.16, 0.26, 0.94, MAT_WATER)
+        emit_instance(mut p, mut counts, MESH_CYLINDER, 0.0, -1.85, 0.0, 31.6, 3.4, 22.1, 0.0, 0.0, 0.0, 1.0, 0.36, 0.37, 0.39, 1.0, MAT_ROCK)
+        emit_instance(mut p, mut counts, MESH_CYLINDER, 0.0, 0.02, 0.0, 31.0, 0.4, 21.5, 0.0, 0.0, 0.0, 1.0, 0.42, 0.44, 0.46, 1.0, MAT_CONCRETE)
+        // Distant port silhouettes: warehouses + crane gantries.
+        for mi in 0..4 {
+            let mx = 68.0 + mi.to_f32() * 18.0
+            let mz = -58.0 + mi.to_f32() * 36.0
+            if absf(mz) > 16.0 {
+                emit_instance(mut p, mut counts, MESH_BOX, mx, 1.0, mz, 26.0, 10.0, 18.0, 0.0, 0.0, 0.0, 1.0, 0.48, 0.54, 0.62, 1.0, MAT_PLAIN)
+                emit_instance(mut p, mut counts, MESH_BOX, mx - 7.0, 6.5, mz, 0.9, 15.0, 0.9, 0.0, 0.0, 0.0, 1.0, 0.42, 0.47, 0.54, 1.0, MAT_METAL)
+                emit_instance(mut p, mut counts, MESH_BOX, mx + 3.0, 13.5, mz, 22.0, 0.9, 0.9, 0.0, 0.0, 0.0, 1.0, 0.42, 0.47, 0.54, 1.0, MAT_METAL)
+            }
+        }
+        // Scenery container stacks at the apron edges.
+        for ci in 0..8 {
+            let cx2 = -6.0 + ci.to_f32() * 3.1
+            let cz2 = if ci % 2 == 0 { 9.3 } else { -9.3 }
+            let cr = if ci % 3 == 0 { 0.62 } else if ci % 3 == 1 { 0.30 } else { 0.28 }
+            let cg = if ci % 3 == 0 { 0.42 } else if ci % 3 == 1 { 0.48 } else { 0.36 }
+            let cb = if ci % 3 == 0 { 0.30 } else if ci % 3 == 1 { 0.52 } else { 0.55 }
+            emit_instance(mut p, mut counts, MESH_BOX, cx2, 0.85, cz2, 2.7, 1.25, 1.35, 0.0, 0.0, 0.0, 1.0, cr, cg, cb, 1.0, MAT_METAL)
+            if ci % 2 == 0 {
+                emit_instance(mut p, mut counts, MESH_BOX, cx2 + 0.3, 2.1, cz2, 2.7, 1.25, 1.35, 0.0, 0.0, 0.0, 1.0, cb, cr, cg, 1.0, MAT_METAL)
+            }
+        }
+    }
     // House slab, driveway, road, sidewalk (Level 2: paver driveway
     // and walkway like the photo, mulch beds along the front)
     let lvl2 = is_photo(s.header[25])
-    emit_instance(mut p, mut counts, MESH_BOX, 8.3, 0.17, 0.0, 9.6, 0.36, 12.2, 0.0, 0.0, 0.0, 1.0, 0.72, 0.70, 0.66, 1.0, MAT_CONCRETE)
+    let slab_r = if ch < 0.5 { 0.72 } else if ch < 1.5 { 0.82 } else { 0.55 }
+    let slab_g = if ch < 0.5 { 0.70 } else if ch < 1.5 { 0.68 } else { 0.57 }
+    let slab_b = if ch < 0.5 { 0.66 } else if ch < 1.5 { 0.52 } else { 0.60 }
+    emit_instance(mut p, mut counts, MESH_BOX, 8.3, 0.17, 0.0, 9.6, 0.36, 12.2, 0.0, 0.0, 0.0, 1.0, slab_r, slab_g, slab_b, 1.0, MAT_CONCRETE)
     if lvl2 {
         // Paver driveway to the garage + paver walkway to the entry
         emit_instance(mut p, mut counts, MESH_BOX, 0.0, 0.14, -3.0, 7.6, 0.30, 4.9, 0.0, 0.0, 0.0, 1.0, 0.78, 0.76, 0.72, 1.0, MAT_PAVER)
@@ -3348,6 +3823,7 @@ fn build_packet(mut s: State, mut p: Packet) {
     emit_instance(mut p, mut counts, MESH_BOX, -2.55, 0.14, 0.0, 0.8, 0.26, 21.0, 0.0, 0.0, 0.0, 1.0, 0.78, 0.76, 0.72, 1.0, MAT_CONCRETE)
     // Palm trees (curved trunk segments + frond cones)
     for pi in 0..5 {
+        if ch > 0.5 { continue }
         if lvl2 && (pi == 0 || pi == 4) { continue }
         let px = if pi == 0 { 2.2 } else if pi == 1 { 3.4 } else if pi == 2 { 13.8 } else if pi == 3 { 14.6 } else { -1.5 }
         let pz = if pi == 0 { 6.8 } else if pi == 1 { -7.4 } else if pi == 2 { 6.4 } else if pi == 3 { -5.8 } else { 8.6 }
@@ -3368,13 +3844,13 @@ fn build_packet(mut s: State, mut p: Packet) {
     }
     // Hedges + bushes along the front (Level 1)
     for bi in 0..7 {
-        if lvl2 { continue }
+        if lvl2 || ch > 0.5 { continue }
         let bz = -5.4 + bi.to_f32() * 1.8
         if bz > -5.0 && bz < -1.6 { continue }
         emit_instance(mut p, mut counts, MESH_SPHERE, 3.55, 0.62, bz, 1.15, 0.95, 1.5, 0.0, 0.0, 0.0, 1.0, 0.22, 0.48, 0.24, 1.0, MAT_LEAF)
     }
     // Mailbox by the road
-    if !lvl2 {
+    if !lvl2 && ch < 0.5 {
     emit_instance(mut p, mut counts, MESH_BOX, -3.9, 0.65, 3.4, 0.12, 1.3, 0.12, 0.0, 0.0, 0.0, 1.0, 0.4, 0.32, 0.22, 1.0, MAT_WOOD)
     emit_instance(mut p, mut counts, MESH_BOX, -3.9, 1.42, 3.4, 0.62, 0.34, 0.34, 0.0, 0.0, 0.0, 1.0, 0.18, 0.20, 0.24, 1.0, MAT_METAL)
     }
@@ -3390,11 +3866,15 @@ fn build_packet(mut s: State, mut p: Packet) {
         let in_road = gx > -6.1 && gx < -2.7
         let ex = gx / 30.0
         let ez = gz / 20.5
-        if !in_slab && !in_drive && !in_road && ex * ex + ez * ez < 0.92 {
+        if ch < 1.5 && !in_slab && !in_drive && !in_road && ex * ex + ez * ez < 0.92 {
             let gh = 0.34 + hash01(gi.to_f32() * 5.37) * 0.3
             let sway = sinf(t * 1.7 + gi.to_f32() * 1.31) * 0.06
             let gvar = 0.85 + hash01(gi.to_f32() * 7.77) * 0.35
-            emit_instance(mut p, mut counts, MESH_CONE, gx, 0.22 + gh * 0.5, gz, 0.3, gh, 0.3, 0.0, 0.0, sinf(sway), cosf(sway), 0.20 * gvar, 0.46 * gvar, 0.20 * gvar, 1.0, MAT_LEAF)
+            // Desert tufts: dry straw colour, half density.
+            let dry = ch > 0.5
+            if !dry || gi % 2 == 0 {
+                emit_instance(mut p, mut counts, MESH_CONE, gx, 0.22 + gh * 0.5, gz, 0.3, gh, 0.3, 0.0, 0.0, sinf(sway), cosf(sway), if dry { 0.62 * gvar } else { 0.20 * gvar }, if dry { 0.52 * gvar } else { 0.46 * gvar }, if dry { 0.30 * gvar } else { 0.20 * gvar }, 1.0, MAT_LEAF)
+            }
         }
     }
     for fi in 0..42 {
@@ -3403,7 +3883,7 @@ fn build_packet(mut s: State, mut p: Packet) {
         let in_slab = fx > 3.2 && fx < 13.4 && fz > -6.4 && fz < 6.4
         let in_drive = fx > -3.9 && fx < 3.9 && fz > -5.4 && fz < -1.4
         let in_road = fx > -6.1 && fx < -2.7
-        if !in_slab && !in_drive && !in_road {
+        if ch < 0.5 && !in_slab && !in_drive && !in_road {
             let pick = fi % 3
             let fr = if pick == 0 { 0.95 } else if pick == 1 { 0.98 } else { 0.96 }
             let fg = if pick == 0 { 0.45 } else if pick == 1 { 0.78 } else { 0.94 }
@@ -3413,7 +3893,7 @@ fn build_packet(mut s: State, mut p: Packet) {
         }
     }
     for si in 0..6 {
-        if lvl2 { continue }
+        if lvl2 || ch > 0.5 { continue }
         let sx = -2.1 + si.to_f32() * 1.02
         emit_instance(mut p, mut counts, MESH_CYLINDER, sx, 0.30, 1.8 + sinf(si.to_f32() * 2.1) * 0.14, 0.78, 0.14, 0.62, 0.0, 0.0, 0.0, 1.0, 0.74, 0.71, 0.66, 1.0, MAT_CONCRETE)
     }
@@ -3460,6 +3940,7 @@ fn build_packet(mut s: State, mut p: Packet) {
     }
     // Scenery: pines, lanterns, spare balls, clouds
     for i in 0..14 {
+        if ch > 0.5 { continue }
         let a = i.to_f32() * 2.39996
         let rad = 15.5 + (i % 5).to_f32() * 1.6
         let x = cosf(a) * rad - 2.0
@@ -3479,8 +3960,11 @@ fn build_packet(mut s: State, mut p: Packet) {
         let cx = -34.0 + i.to_f32() * 15.0 + sinf(t * 0.05 + i.to_f32()) * 2.0
         let cy = 17.0 + (i % 3).to_f32() * 3.0
         let cz = -26.0 + (i % 4).to_f32() * 9.0
-        emit_instance(mut p, mut counts, MESH_SPHERE, cx, cy, cz, 7.5, 2.0, 4.2, 0.0, 0.0, 0.0, 1.0, 1.02, 1.0, 0.98, 0.92, MAT_PLAIN)
-        emit_instance(mut p, mut counts, MESH_SPHERE, cx + 3.4, cy + 0.7, cz + 0.8, 5.2, 1.7, 3.4, 0.0, 0.0, 0.0, 1.0, 1.02, 1.0, 0.98, 0.92, MAT_PLAIN)
+        let cloud_r = if ch < 0.5 { 1.02 } else if ch < 1.5 { 1.04 } else { 0.88 }
+        let cloud_g = if ch < 0.5 { 1.0 } else if ch < 1.5 { 0.96 } else { 0.90 }
+        let cloud_b = if ch < 0.5 { 0.98 } else if ch < 1.5 { 0.90 } else { 0.94 }
+        emit_instance(mut p, mut counts, MESH_SPHERE, cx, cy, cz, 7.5, 2.0, 4.2, 0.0, 0.0, 0.0, 1.0, cloud_r, cloud_g, cloud_b, 0.92, MAT_PLAIN)
+        emit_instance(mut p, mut counts, MESH_SPHERE, cx + 3.4, cy + 0.7, cz + 0.8, 5.2, 1.7, 3.4, 0.0, 0.0, 0.0, 1.0, cloud_r, cloud_g, cloud_b, 0.92, MAT_PLAIN)
     }
     // Spare cannonball pile
     emit_instance(mut p, mut counts, MESH_SPHERE, CANNON_X - 0.7, 0.42, -4.15, 0.84, 0.84, 0.84, 0.0, 0.0, 0.0, 1.0, 0.16, 0.16, 0.18, 1.0, MAT_METAL)
@@ -3491,7 +3975,7 @@ fn build_packet(mut s: State, mut p: Packet) {
         let o = i * BODY_STRIDE
         if s.bodies[o + 16] > 0.0 {
             let col: [f32; 4] = [0.0, 0.0, 0.0, 1.0]
-            body_color(s.bodies[o + 13], s.bodies[o + 19], i, mut col)
+            body_color(s.bodies[o + 13], s.bodies[o + 19], i, chapter_of(s.header[25]), mut col)
             let kind = s.bodies[o + 13]
             let mesh = if kind == KIND_BARREL || kind == KIND_LAMP_POST { MESH_CYLINDER } else if kind == KIND_LAMP_HEAD { MESH_SPHERE } else if kind == KIND_LAMP_CAP { MESH_CONE } else { MESH_BOX }
             let mat = if kind == KIND_WOOD { MAT_WOOD } else if kind == KIND_GLASS { MAT_GLASS } else if kind == KIND_GLASS_GRID { MAT_MUNTIN } else if is_block(kind) { MAT_STUCCO } else if is_tile(kind) { MAT_TILE } else if kind == KIND_DRYWALL { MAT_PLAIN } else if kind == KIND_FABRIC { MAT_FABRIC } else if kind == KIND_METAL { MAT_METAL } else if kind == KIND_BARREL { MAT_BARREL } else if kind == KIND_GARAGE { MAT_GARAGE } else if kind == KIND_SHUTTER { MAT_SHUTTER } else if kind == KIND_DOOR { MAT_DOOR } else if kind == KIND_TRIM || kind == KIND_LAMP_HEAD { MAT_PLAIN } else if kind == KIND_LAMP_POST || kind == KIND_LAMP_CAP { MAT_METAL } else { MAT_STONE }
@@ -3503,10 +3987,10 @@ fn build_packet(mut s: State, mut p: Packet) {
         let o = i * BALL_STRIDE
         if s.balls[o + 6] > 0.0 {
             let btype = s.balls[o + 8]
-            let bscale = if btype > 0.5 && btype < 1.5 { BALL_R * 2.5 } else { BALL_R * 2.0 }
-            let br = if btype > 1.5 { 0.85 } else if btype > 0.5 { 0.30 } else { 0.13 }
-            let bg = if btype > 1.5 { 0.22 } else if btype > 0.5 { 0.30 } else { 0.13 }
-            let bb = if btype > 1.5 { 0.10 } else if btype > 0.5 { 0.34 } else { 0.15 }
+            let bscale = BALL_R * 2.0
+            let br = if btype > 1.5 { 0.85 } else { 0.13 }
+            let bg = if btype > 1.5 { 0.22 } else { 0.13 }
+            let bb = if btype > 1.5 { 0.10 } else { 0.15 }
             emit_instance(mut p, mut counts, MESH_SPHERE, s.balls[o + 0], s.balls[o + 1], s.balls[o + 2], bscale, bscale, bscale, 0.0, 0.0, 0.0, 1.0, br, bg, bb, 1.0, MAT_METAL)
         }
     }
@@ -3562,17 +4046,27 @@ fn build_packet(mut s: State, mut p: Packet) {
     // Aiming lane (ballistic preview)
     let lane_count: u64 = 0
     if s.header[4] > 0.0 && s.header[13] > 0.5 {
+        // Tier 1 (0016): a rough hint, not a solution — few faint
+        // dots along a deliberately perturbed arc. The offset is a
+        // deterministic hash of the current aim, so it shifts as
+        // the player adjusts: direction is approximate (±~2 deg,
+        // power ±~6%), enough to learn the arc, never to snipe a
+        // barrel. Tier 2 is the true trajectory.
+        let rough = s.header[13] < 1.5
+        let off_az = if rough { (hash01(s.header[1] * 3.17 + s.header[2] * 7.71 + s.header[3] * 1.31) - 0.5) * 4.4 } else { 0.0 }
+        let off_el = if rough { (hash01(s.header[1] * 9.13 + s.header[2] * 2.97 + s.header[3] * 5.53) - 0.5) * 3.6 } else { 0.0 }
+        let off_pw = if rough { 1.0 + (hash01(s.header[1] * 5.71 + s.header[2] * 11.3 + s.header[3] * 0.97) - 0.5) * 0.12 } else { 1.0 }
         let dir2: [f32; 3] = [0.0, 0.0, 0.0]
-        aim_dir(s.header[1], s.header[2], mut dir2)
-        let power = s.header[3]
+        aim_dir(s.header[1] + off_az, s.header[2] + off_el, mut dir2)
+        let power = s.header[3] * off_pw
         let px = CANNON_X + dir2[0] * 2.6
         let py = PIVOT_Y + dir2[1] * 2.6
         let pz = dir2[2] * 2.6
         let vx = dir2[0] * power
         let vy = dir2[1] * power
         let vz = dir2[2] * power
-        let step: f32 = 0.016
-        let lane_max = if s.header[13] > 1.5 { LANE_POINTS } else { 34 }
+        let step: f32 = if rough { 0.048 } else { 0.016 }
+        let lane_max = if rough { 12 } else { LANE_POINTS }
         for i in 0..lane_max {
             vy -= GRAVITY * step
             px += vx * step
@@ -3589,8 +4083,8 @@ fn build_packet(mut s: State, mut p: Packet) {
     }
     // Camera: RPG behind cannon, azimuth follows aim with smoothing
     let cam_az = s.header[10] * 0.01745329
-    let big = s.header[25] >= 11.0 && s.header[25] < 100.0
-    let back: f32 = if big { 16.5 } else if is_photo(s.header[25]) { 11.0 } else if s.header[25] < 3.0 { 10.5 } else { 12.5 }
+    let big = local_of(s.header[25]) >= 11.0
+    let back: f32 = if big { 16.5 } else if is_photo(s.header[25]) { 11.0 } else if local_of(s.header[25]) < 3.0 && s.header[25] < 100.0 { 10.5 } else { 12.5 }
     let cam_x = CANNON_X - cosf(cam_az) * back
     let cam_z = -sinf(cam_az) * back
     let shake = s.header[8]
@@ -3640,7 +4134,7 @@ fn build_packet(mut s: State, mut p: Packet) {
 
 @export("cb_tick")
 pub fn cb_tick(mut s: State, mut p: Packet, dt_in: f32, fire_req: u32, restart_req: u32, az: f32, el: f32, power: f32, level_req: u32, ball_type: u32, aim_tier: u32) {
-    if (level_req >= 1 && level_req <= 12) || (level_req >= 101 && level_req <= 103) {
+    if (level_req >= 1 && level_req <= 36) || (level_req >= 101 && level_req <= 105) {
         reset(mut s, level_req.to_f32())
     } else if restart_req > 0 {
         reset(mut s, s.header[25])
@@ -3982,7 +4476,7 @@ test "explosion spawns layered fire and smoke" {
     let s = State { header: [0.0; 32], bodies: [0.0; 24576], balls: [0.0; 1280], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
     let p = Packet { header: [0.0; 32], instances: [0.0; 49152], particles: [0.0; 131072], lane: [0.0; 480] }
     reset(mut s, 9.0)
-    explode(mut s, 3.6, 1.1, -5.6)
+    explode(mut s, 3.6, 1.1, -5.6, 1.0)
     let fire_n: f32 = 0.0
     let smoke_n: f32 = 0.0
     let debris_n: f32 = 0.0
@@ -4095,7 +4589,7 @@ test "rapid fire unlimited, indoor barrels present (0014)" {
     assert indoor2 == 4.0
 }
 
-test "indoor barrel blast guts house and settles (0014)" {
+test "indoor barrel blast guts house and settles (0014/0016 half-strength)" {
     let s = State { header: [0.0; 32], bodies: [0.0; 24576], balls: [0.0; 1280], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
     let p = Packet { header: [0.0; 32], instances: [0.0; 49152], particles: [0.0; 131072], lane: [0.0; 480] }
     reset(mut s, 10.0)
@@ -4109,7 +4603,9 @@ test "indoor barrel blast guts house and settles (0014)" {
     assert barrel < MAX_BODIES
     s.bodies[barrel * BODY_STRIDE + 18] = 0.01
     wake(mut s, barrel)
-    for i in 0..320 {
+    // Half-strength barrels (0016) chain more slowly: the big
+    // secondary collapse lands around 5-6 s, settled by ~8 s.
+    for i in 0..750 {
         cb_tick(mut s, mut p, 0.016, 0, 0, 0.0, 13.0, 30.0, 0, 0, 2)
     }
     // One indoor detonation (plus chains) destroys a large share.
@@ -4146,10 +4642,10 @@ test "campaign levels 1-6 build and idle (0015)" {
     }
 }
 
-test "campaign levels 7-12 and bonus build and idle (0015)" {
+test "campaign chapters and bonus build and idle (0015/0016)" {
     let s = State { header: [0.0; 32], bodies: [0.0; 24576], balls: [0.0; 1280], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
     let p = Packet { header: [0.0; 32], instances: [0.0; 49152], particles: [0.0; 131072], lane: [0.0; 480] }
-    for lvl in 7..13 {
+    for lvl in 7..37 {
         reset(mut s, lvl.to_f32())
         assert s.header[16] > 30.0
         assert s.header[16] < 768.0
@@ -4160,7 +4656,7 @@ test "campaign levels 7-12 and bonus build and idle (0015)" {
         assert s.header[17] == 0.0
         assert p.header[13] == 0.0
     }
-    for lvl in 101..104 {
+    for lvl in 101..106 {
         reset(mut s, lvl.to_f32())
         assert s.header[16] > 30.0
         assert s.header[16] < 768.0
@@ -4168,21 +4664,30 @@ test "campaign levels 7-12 and bonus build and idle (0015)" {
     }
 }
 
-test "aim tiers and special balls (0015)" {
+test "aim tiers rough hint and explosive ball (0015/0016)" {
     let s = State { header: [0.0; 32], bodies: [0.0; 24576], balls: [0.0; 1280], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
     let p = Packet { header: [0.0; 32], instances: [0.0; 49152], particles: [0.0; 131072], lane: [0.0; 480] }
     reset(mut s, 3.0)
     cb_tick(mut s, mut p, 0.016, 0, 0, 0.0, 13.0, 30.0, 0, 0, 0)
     assert p.header[13] == 0.0
     cb_tick(mut s, mut p, 0.016, 0, 0, 0.0, 13.0, 30.0, 0, 0, 1)
+    // Tier 1 (0016): at most 12 sparse dots, deliberately offset
+    // from the true arc (tier 2 point at 3x step ~ same time).
     assert p.header[13] > 0.0
-    assert p.header[13] <= 34.0
+    assert p.header[13] <= 12.0
+    let rough_x = p.lane[5 * 3 + 0]
+    let rough_y = p.lane[5 * 3 + 1]
+    let rough_z = p.lane[5 * 3 + 2]
     cb_tick(mut s, mut p, 0.016, 0, 0, 0.0, 13.0, 30.0, 0, 0, 2)
     assert p.header[13] > 34.0
-    // Heavy ball carries more mass; explosive ball blasts on impact.
+    let dx = rough_x - p.lane[17 * 3 + 0]
+    let dy = rough_y - p.lane[17 * 3 + 1]
+    let dz = rough_z - p.lane[17 * 3 + 2]
+    assert sqrtf(dx * dx + dy * dy + dz * dz) > 0.15
+    // Heavy retired (0016): type 1 behaves as a standard ball.
     cb_tick(mut s, mut p, 0.016, 1, 0, 0.0, 10.0, 34.0, 0, 1, 2)
     assert s.balls[8] == 1.0
-    assert s.balls[9] == 38.0
+    assert s.balls[9] == BALL_MASS
     reset(mut s, 3.0)
     let before = s.header[17]
     cb_tick(mut s, mut p, 0.016, 1, 0, 0.0, 10.0, 34.0, 0, 2, 2)

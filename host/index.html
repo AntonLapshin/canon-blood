@@ -75,6 +75,12 @@
   #ballsel button.active { background: linear-gradient(180deg,#ffb340,#f08a1d); color: #3a2408; }
   #ballsel button:disabled { opacity: .45; cursor: default; }
   #menu-btn { position: fixed; left: 20px; top: 92px; z-index: 5; }
+  #finish-btn { position: fixed; left: 20px; top: 140px; z-index: 5; pointer-events: auto;
+             font: inherit; font-weight: 800; font-size: 13px; padding: 9px 16px;
+             border-radius: 999px; border: 1px solid rgba(255,255,255,.3);
+             background: rgba(20,28,44,.5); color: #fff7e8; cursor: pointer; backdrop-filter: blur(10px); }
+  #finish-btn.ready { background: linear-gradient(180deg,#7ee787,#2ea043); color: #0c2b16; border: 0; }
+  .chapter-blurb { font-size: 12.5px; opacity: .75; margin: -4px 0 8px; }
   #fps { bottom: 216px; }
   #overlay { position: fixed; inset: 0; z-index: 8; display: none; place-items: center;
              background: rgba(12,20,36,.55); backdrop-filter: blur(6px); }
@@ -130,11 +136,11 @@
   <div class="stat"><b id="score">0</b><span>Score</span></div>
   <div class="stat"><b id="best">0</b><span>Best</span></div>
 </div>
-<div id="goalbar"><span id="goal-label">Goal 12%</span><div class="track"><div id="goalfill"></div></div></div>
+<div id="goalbar"><span id="goal-label">Goal 15%</span><div class="track"><div id="goalfill"></div></div></div>
 <button id="menu-btn">☰ Career</button>
+<button id="finish-btn" style="display:none">Finish / give up</button>
 <div id="ballsel">
   <button data-ball="0" class="active">Standard</button>
-  <button data-ball="1">Heavy ×0</button>
   <button data-ball="2">Explosive ×0</button>
 </div>
 <div id="overlay"><div id="panel"></div></div>

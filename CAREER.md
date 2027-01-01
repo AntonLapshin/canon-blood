@@ -1,109 +1,164 @@
-# Canon Blood career mode (patch 0015)
+# Canon Blood career mode (patch 0015, chapters + rebalance 0016)
 
 Design + balance notes. Host (`host/host.js` + pure logic in
 `host/career.js`) owns career, economy and UI; the Blood core owns
 structures, physics and ball behaviour. ABI: `cb_tick(..., level_req,
-ball_type, aim_tier)` — campaign levels 1–12, bonus sandboxes
-101–103, ball types 0 standard / 1 heavy / 2 explosive, aim tiers
-0 none / 1 short dotted / 2 full trajectory. Packet header adds
-[28] balls alive, [29] selected ball type, [30] aim tier,
-[31] destroyed %.
+ball_type, aim_tier)` — campaign levels 1–36, bonus sandboxes
+101–105, ball types 0 standard / 2 explosive (1 = retired heavy,
+behaves as standard), aim tiers 0 none / 1 rough inaccurate hint /
+2 full accurate trajectory. Packet header adds [28] balls alive,
+[29] selected ball type, [30] aim tier, [31] destroyed %.
+
+## Chapters (0016)
+
+36 contracts, 3 chapters × 12, each chapter a distinct scene —
+structures, palette, ground, sky and scenery all change:
+
+1. **Florida Island** (1–12): crates/glass → concrete → timber →
+   barrel depot → high rise → fortress → the two houses (9–10) →
+   grand fortress → citadel. Palms, grass, sea.
+2. **Desert Frontier** (13–24): dusty crates, adobe wall, frontier
+   store, water tower, grain silos, mine headframe, barrel corral,
+   main street, canyon fort, train depot, adobe citadel, frontier
+   fortress. Adobe/sand/clay palette, cacti, mesas, sand plain.
+3. **Industrial Port** (25–36): container yard, warehouse row,
+   crane dock, silo farm, factory, refinery, port fortress, steel
+   towers, chemical plant, harbor keep, industrial citadel, port
+   authority. Blue-gray concrete/rust, containers, cranes, dark
+   water, concrete apron.
+
+Unlocking is sequential, so finishing a chapter opens the next.
+Level select is grouped by chapter with cleared/star progress.
+Bonus sandboxes: Florida (open), Barrel Playground (after 3),
+Two-Story (after 6), Desert Playground (after 15), Port Playground
+(after 27) — unlimited balls, no goal/fail/results.
+
+Structures are parametric compositions (walls/towers/warehouses/
+stores/gantries/tank towers/container stacks) in chapter materials;
+body counts 50–757, all within the 768-body / 4096-bond budgets and
+idle-stable (harness-verified, 0.00% destroyed, 0 awake at 5 s).
 
 ## Career save
 
-`localStorage` key `canon-blood-career-v1`, schema version 1: money,
+`localStorage` key `canon-blood-career-v1`, schema version 2: money,
 highest unlocked contract, stars + best % per level, cannon upgrade
-tiers, special-ball inventory, completion flag. Corrupted or
-wrong-version saves fall back to a fresh career. Continue / level
-select / shop / bonus / reset (two-click confirm) on the career home
-screen; Esc or ☰ Career reopens it. Best score per structure is
-still kept separately (`canon-blood-best-<id>`).
+tiers, explosive-ball inventory, completion flag. **Migration:**
+0015 (v1) saves carry over — money/upgrades/stars/unlocked untouched,
+heavy-ball inventory refunded at its old $40 price and dropped.
+Corrupted or unknown-version saves fall back to a fresh career.
+Continue / level select / shop / bonus / reset (two-click confirm)
+on the career home screen; Esc or ☰ Career reopens it.
 
-## Campaign
+## Rebalance (0016)
 
-12 contracts, progressively larger structures (bodies in brackets):
-1 Crate Yard (50) → 2 Glassworks (104) → 3 Block Wall (170) →
-4 Twin Towers (274) → 5 Timber Frame (152) → 6 Barrel Depot (269) →
-7 High Rise (376) → 8 Fortress (556) → 9 Florida House (520) →
-10 Two-Story House (750) → 11 Grand Fortress (741) → 12 Citadel
-(757). Materials progress crates/glass → concrete → timber/drywall →
-barrels → metal plates; the two houses are late contracts, then two
-fortresses larger than either house. Camera pulls back on 11–12.
+Anton's 0015 playtest: too easy, too much income, prices too low,
+goals too low, barrels too strong, aiming line too easy to get.
+Changes:
 
-Each contract has a ball allowance (5–12) and a destroyed-% goal.
-Goals look low on big block structures because destruction % counts
-bodies displaced >1.6 m or toppled — a fortress can be gutted
-visually at ~20%. Goals were calibrated at ~75% of a scripted
-aimed-shot harness run per level (varied azimuth/elevation, standard
-balls, allowance-sized shot count), so a decent human run with the
-aiming line should clear them and a sloppy one should not:
+- **Goals raised** from ~75% of scripted-run destruction to
+  ~92–97% (table below). Scripted runs use allowance-sized standard
+  balls at varied aims; a human targeting weak points/barrels can
+  beat them, sloppy play fails.
+- **Barrels half strength**: barrel detonations run at 0.5 blast
+  energy (impulse ×√0.5, radius ×0.84, pressure thresholds up).
+  Measured single-barrel chain destruction before → after:
+  Twin Towers 74→28%, Barrel Depot 96→13% (chains no longer
+  self-clear), Florida House 72→37%, Two-Story 90→69%. The
+  explosive **ball** keeps full strength (32.9% vs 4.1% standard,
+  one ball on Block Wall, unchanged).
+- **Income cut** roughly in half: destruction pay caps at 1.15×
+  reward (was 1.25×), win bonus 15% (was 25%), score conversion
+  score/300 capped 35% of reward (was /120, 60%), unused-ball pay
+  down, non-improving replays pay 10% (was 20%).
+- **Prices roughly tripled** (below). Aiming line tier 1 is $3,200 —
+  affordable after contract 8 only if you buy nothing else, so most
+  of Chapter 1 is played without it — and tier 1 is now a **rough
+  hint**: ≤12 faint dots along a deliberately perturbed arc
+  (±~2°, power ±~6%, offset shifts as you adjust aim). Tier 2
+  ($8,000) is the exact trajectory.
+- **Continue after goal**: reaching the goal % no longer ends the
+  contract. HUD shows goal reached + live stars; keep firing to
+  push destruction/pay/stars, then **Finish** (or run out of balls
+  and let it settle). Earnings/stars compute at finish, so unused
+  balls trade against more destruction.
+- **Shop sells only explosive balls** ($650, available from the
+  start, a save-up decision: affordable after ~3 contracts).
+  Standard balls are the free allowance; heavy balls are retired.
 
-| Level | Scripted % | Goal | Reward |
-|---|---|---|---|
-| 1 Crate Yard | 16.0 | 12 | $140 |
-| 2 Glassworks | 20.2 | 15 | $170 |
-| 3 Block Wall | 12.4 | 10 | $210 |
-| 4 Twin Towers | 17.9 | 13 | $260 |
-| 5 Timber Frame | 88.2 | 40 | $320 |
-| 6 Barrel Depot | 95.5 | 45 | $400 |
-| 7 High Rise | 96.5 | 30 | $480 |
-| 8 Fortress | 15.3 | 12 | $560 |
-| 9 Florida House | 43.8 | 35 | $700 |
-| 10 Two-Story | 59.6 | 48 | $850 |
-| 11 Grand Fortress | 22.8 | 18 | $1,000 |
-| 12 Citadel | 21.1 | 16 | $1,250 |
+Stars: 1★ goal, 2★ goal+10% or ≥40% balls left, 3★ goal+20% with
+a ball to spare.
 
-Barrel-chain levels (5–7) swing huge if a barrel is hit and modest
-otherwise; goals sit between the two outcomes. Stars: 1★ goal,
-2★ goal+8% or ≥30% balls left, 3★ goal+18% with a ball to spare.
-Goal reached = win even with balls left (collapse plays out 2 s);
-out of balls + destruction settled = fail. Results panel shows the
-earnings breakdown; bonus sandboxes never show it.
+## Balance table (scripted sim, 0016 physics)
 
-## Economy
+Scripted % = final destruction of the harness run; goal ≈ 92–97%
+of it (L19 calibrated on a barrel-targeted sequence, 11.7%).
+Earnings = first-clear pay at scripted %/score, no unused balls.
 
-Start: $100, 1 heavy ball. Earnings per attempt = destruction pay
-(reward × pct/goal, capped 1.25×) + win bonus 25% + unused-ball
-bonus ($15+$5/level each) + score conversion (score/120, capped
-60% of reward). Replay guard: an attempt that does not beat your
-best % on that level pays 20%, so farming level 1 or spamming
-explosive balls on replays loses money.
+| Lvl | Contract | Bodies | Balls | Scripted % | Goal | Reward | Earn |
+|---|---|---|---|---|---|---|---|
+| 1 | Crate Yard | 50 | 5 | 16.0 | 15 | $140 | $172 |
+| 2 | Glassworks | 104 | 5 | 20.2 | 19 | $170 | $213 |
+| 3 | Block Wall | 170 | 5 | 12.4 | 12 | $210 | $253 |
+| 4 | Twin Towers | 274 | 6 | 17.9 | 17 | $260 | $326 |
+| 5 | Timber Frame | 152 | 6 | 28.9 | 27 | $320 | $404 |
+| 6 | Barrel Depot | 269 | 6 | 47.6 | 44 | $400 | $545 |
+| 7 | High Rise | 376 | 7 | 84.3 | 55 | $480 | $756 |
+| 8 | Fortress | 556 | 8 | 15.3 | 14 | $560 | $722 |
+| 9 | Florida House | 520 | 9 | 43.8 | 41 | $700 | $953 |
+| 10 | Two-Story House | 750 | 9 | 59.6 | 56 | $850 | $1,243 |
+| 11 | Grand Fortress | 741 | 10 | 22.8 | 21 | $1,000 | $1,299 |
+| 12 | Citadel | 757 | 12 | 22.7 | 21 | $1,250 | $1,595 |
+| 13 | Dusty Crates | 105 | 6 | 8.6 | 8 | $420 | $517 |
+| 14 | Adobe Wall | 222 | 6 | 19.8 | 18 | $480 | $614 |
+| 15 | Frontier Store | 276 | 7 | 13.8 | 13 | $560 | $686 |
+| 16 | Water Tower | 188 | 7 | 28.2 | 26 | $640 | $814 |
+| 17 | Grain Silos | 503 | 8 | 30.8 | 28 | $740 | $983 |
+| 18 | Mine Headframe | 184 | 8 | 19.0 | 18 | $840 | $1,021 |
+| 19 | Barrel Corral | 342 | 8 | 11.7 | 11 | $960 | $1,176 |
+| 20 | Main Street | 450 | 9 | 14.0 | 13 | $1,080 | $1,344 |
+| 21 | Canyon Fort | 734 | 9 | 34.3 | 32 | $1,220 | $1,588 |
+| 22 | Train Depot | 345 | 10 | 26.7 | 25 | $1,380 | $1,731 |
+| 23 | Adobe Citadel | 709 | 11 | 25.7 | 24 | $1,560 | $1,974 |
+| 24 | Frontier Fortress | 743 | 12 | 13.7 | 13 | $1,800 | $2,205 |
+| 25 | Container Yard | 115 | 7 | 15.7 | 15 | $700 | $842 |
+| 26 | Warehouse Row | 372 | 7 | 19.4 | 18 | $800 | $1,000 |
+| 27 | Crane Dock | 159 | 8 | 18.2 | 17 | $920 | $1,132 |
+| 28 | Silo Farm | 717 | 8 | 27.9 | 26 | $1,040 | $1,347 |
+| 29 | Factory Floor | 516 | 9 | 42.1 | 39 | $1,180 | $1,535 |
+| 30 | Refinery | 269 | 9 | 50.9 | 40 | $1,340 | $1,849 |
+| 31 | Port Fortress | 466 | 10 | 33.3 | 31 | $1,520 | $1,923 |
+| 32 | Steel Towers | 496 | 10 | 18.5 | 17 | $1,700 | $2,137 |
+| 33 | Chemical Plant | 703 | 11 | 55.0 | 50 | $1,920 | $2,556 |
+| 34 | Harbor Keep | 747 | 11 | 34.5 | 32 | $2,160 | $2,761 |
+| 35 | Industrial Citadel | 696 | 12 | 20.1 | 19 | $2,440 | $3,001 |
+| 36 | Port Authority | 728 | 14 | 16.6 | 16 | $2,800 | $3,365 |
 
-Simulated first-clear earnings (scripted %/score above, no unused
-balls): $215, $271, $323, $422, $620, $840, $1,008, $906, $1,300,
-$1,778, $1,659, $2,024 — cumulative $11,466 by the Citadel if
-nothing is bought. The first aiming-line tier ($250) is affordable
-after contract 1–2; all upgrade tracks together cost $7,450, so a
-full clear funds a maxed cannon plus a stock of special balls, with
-choices along the way rather than a grind wall.
+Cumulative first-clear earnings if nothing is bought: $8,581 after
+Chapter 1, $23,234 after Chapter 2, $46,682 after Chapter 3
+(starting money $100 included). All upgrade tracks together cost
+$30,200, so a full clear funds a maxed cannon plus explosive balls,
+with real choices along the way. First purchases: explosive ball /
+reload tier 1 after ~3 contracts, power tier 1 after ~4, aiming
+hint after ~8 (saving everything), exact trajectory mid-Chapter 2.
 
 ## Shop
 
 Permanent cannon upgrades (tiered):
-- **Aiming Line** $250 / $700 — none at start (per spec), then short
-  dotted preview, then full trajectory.
-- **Cannon Power** $300 / $650 / $1,200 — max power 34 → 40 → 46 → 52.
-- **Reload** $200 / $500 / $1,000 — 1.2 s → 0.7 → 0.35 → 0.12 s.
-- **Extra Balls** $350 / $800 / $1,500 — +1/+2/+3 balls per contract.
+- **Aiming Line** $3,200 / $8,000 — none → rough inaccurate hint →
+  full accurate trajectory.
+- **Cannon Power** $800 / $1,800 / $3,800 — max power 34 → 52.
+- **Reload** $600 / $1,400 / $3,000 — 1.2 s → 0.12 s.
+- **Extra Balls** $1,000 / $2,200 / $4,400 — +1/+2/+3 per contract.
 
-Special balls (per unit, count against the level allowance):
-- **Heavy** $40 — 2.9× mass, bigger, weld-cutting scales with mass.
-- **Explosive** $150 — full 0014 barrel blast on first hard contact
-  (measured: one explosive ball on Block Wall destroys 32.9% vs
-  4.1% for a standard ball). Priced so it is a decision, not a
-  default: roughly one contract's profit in the mid-game.
-
-## Bonus levels
-
-Unlimited balls, no goal/fail/results, small/no money (none):
-Florida Sandbox (open immediately), Barrel Playground (after
-contract 3), Two-Story Sandbox (after contract 6).
+Explosive balls $650 each, available immediately, count against
+the level allowance. Standard balls are free.
 
 ## Honest limits
 
-Balance is simulated from scripted shots, not human play; goal %,
-prices and the explosive-ball price are the first knobs to tune
-after playtesting. Heavy balls measured equal to standard on the
-Block Wall scripted shot (both 4.1%) despite 2.9× mass — their
-advantage shows in weld-cutting and momentum transfer on towers,
-but if they feel weak in play, mass/radius are one-line changes.
+Balance is simulated from scripted shots, not human play; goals sit
+close to scripted performance, so early contracts without an aiming
+line will take retries — that is the intent, but goal % and the
+aim/explosive prices are the first knobs to tune after playtesting.
+Barrel-chain levels (5–7, 19, 30, 33) swing with whether a barrel
+is hit; goals assume at least one chain. Chapter 2/3 structures are
+parametric compositions, less hand-authored than the two houses.
