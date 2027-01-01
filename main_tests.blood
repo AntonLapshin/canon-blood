@@ -511,3 +511,56 @@ test "aim tiers rough hint and explosive ball (0015/0016)" {
     assert s.header[17] > before + 5.0
     assert p.header[28] == 0.0
 }
+
+test "packet regions and container material (0017)" {
+    let s = State { header: [0.0; 32], bodies: [0.0; 24576], balls: [0.0; 1280], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let p = Packet { header: [0.0; 32], instances: [0.0; 49152], particles: [0.0; 131072], lane: [0.0; 480] }
+    // Largest scenes stay inside instance regions; detail instances
+    // (0017 cannon/tree/cloud) must not overflow a region.
+    for lvl in [9.0f32, 10.0, 12.0, 24.0, 36.0, 105.0] {
+        reset(mut s, lvl)
+        cb_tick(mut s, mut p, 0.016, 0, 0, 0.0, 11.0, 30.0, 0, 0, 0)
+        assert p.header[17] <= 1536.0
+        assert p.header[18] <= 512.0
+        assert p.header[19] <= 512.0
+        assert p.header[20] <= 256.0
+        assert p.header[21] <= 128.0
+        assert p.header[22] <= 128.0
+        assert p.header[11] <= 3072.0
+    }
+    // Container Yard emits corrugated-container material instances.
+    reset(mut s, 25.0)
+    cb_tick(mut s, mut p, 0.016, 0, 0, 0.0, 11.0, 30.0, 0, 0, 0)
+    let containers: f32 = 0.0
+    for i in 0..3072 {
+        if p.instances[i * 16 + 15] == MAT_CONTAINER {
+            containers += 1.0
+        }
+    }
+    assert containers >= 9.0
+}
+
+test "settle time series after scan shots (0017 golden)" {
+    // Standardized impacts: KE/awake must decay, score must stop
+    // creeping (destructible-physics verification skill).
+    let s = State { header: [0.0; 32], bodies: [0.0; 24576], balls: [0.0; 1280], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let p = Packet { header: [0.0; 32], instances: [0.0; 49152], particles: [0.0; 131072], lane: [0.0; 480] }
+    reset(mut s, 9.0)
+    for shot in 0..6 {
+        let az = -10.0 + shot.to_f32() * 4.0
+        cb_tick(mut s, mut p, 0.016, 1, 0, az, 13.0, 32.0, 0, 0, 0)
+        for i in 0..150 {
+            cb_tick(mut s, mut p, 0.016, 0, 0, az, 13.0, 32.0, 0, 0, 0)
+        }
+    }
+    for i in 0..300 {
+        cb_tick(mut s, mut p, 0.016, 0, 0, 0.0, 11.0, 30.0, 0, 0, 0)
+    }
+    let score_5s = s.header[5]
+    for i in 0..300 {
+        cb_tick(mut s, mut p, 0.016, 0, 0, 0.0, 11.0, 30.0, 0, 0, 0)
+    }
+    // Score creep over the last 5 s is small relative to total.
+    assert s.header[5] - score_5s < score_5s * 0.05 + 200.0
+    assert s.header[17] > 50.0
+}

@@ -38,14 +38,19 @@ bodies, SAT collision with multi-point manifolds, sequential impulses
 with Coulomb friction and material restitution, sleeping bodies that
 wake on impact and chain-propagate, uniform-grid broadphase, adaptive
 substeps. The host (`host/`) is a thin hand-written WebGL2 shell:
-instanced draws from a frame packet, 1536px PCF shadow mapping,
+instanced draws from a frame packet, 2048px PCF shadow mapping,
 procedural material shaders mapped in each piece's own local frame
 (stucco mortar edges, barrel roof tiles, wood grain, glass fresnel,
 animated water, palm fronds), rounded-edge shading, hemisphere
 lighting, ACES tonemapping with a warm grade and vignette,
 shockwave/splash rings, 16,384 particles, and synthesized WebAudio
-impacts (no audio assets; M mutes).
-Career mode (0015, chapters + rebalance 0016): 36 contracts in
+impacts (no audio assets; M mutes). Code layout (0017 refactor,
+see REFACTOR-PLAN.md): Blood sibling modules `core/welds/
+components/houses/chapters/levels/game/physics/packet.blood` with
+`main.blood` as the ABI entry; host ES modules `shaders.js`,
+`geometry.js` (chamfered boxes, higher-segment meshes), `audio.js`,
+`career.js`, `host.js`.
+Career mode (0015, chapters + rebalance 0016, goals +~6% in 0017): 36 contracts in
 3 chapters/scenes with ball allowances and destroyed-% goals,
 money earned from destruction, a shop for cannon upgrades (aiming
 line — none at start, then a deliberately inaccurate hint, then
@@ -91,8 +96,10 @@ Arch/Omarchy, `sudo apt install clang lld` on Debian/Ubuntu,
 ```sh
 curl -fsSL https://blood-lang.org/install.sh | sh
 export PATH="$HOME/.blood/bin:$PATH"
-blood test          # Blood unit/determinism tests
-./tools/build.sh    # -> dist/ (canon_blood.wasm + host)
+blood test          # Blood unit/determinism tests (18)
+./tools/build.sh    # -> dist/ (canon_blood.wasm + host modules)
+node --test tests/career.test.mjs tests/abi.test.mjs  # economy/ABI
+node tools/sim.mjs --levels 9,12,24,36   # headless sim harness
 python3 -m http.server 4174 --directory dist
 # open http://localhost:4174
 ```

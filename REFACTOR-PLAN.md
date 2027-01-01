@@ -120,11 +120,11 @@ generation is in the tick).
 ## Stages
 
 1. Plan + harness + baseline capture. DONE (this file, sim.mjs)
-2. Blood module split (mechanical, behavior-identical). 
-3. Host module split + render-loop perf (VAO/uniform caching).
-4. Visual fidelity pass (geometry + shaders + detail instances).
-5. Tests expansion (career/abi Node tests, Blood additions).
-6. Goal % bump (+~5% relative, sim-checked reachable) + docs.
+2. Blood module split (mechanical, behavior-identical). DONE
+3. Host module split + render-loop perf (VAO/uniform caching). DONE
+4. Visual fidelity pass (geometry + shaders + detail instances). DONE
+5. Tests expansion (career/abi Node tests, Blood additions). DONE
+6. Goal % bump (+~5% relative, sim-checked reachable) + docs. DONE
 7. Fresh-clone verification of the series.
 
 Behavior-preservation gate per stage: Blood tests green, harness

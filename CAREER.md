@@ -91,47 +91,47 @@ a ball to spare.
 ## Balance table (scripted sim, 0016 physics)
 
 Scripted % = final destruction of the harness run; goal ≈ 92–97%
-of it (L19 calibrated on a barrel-targeted sequence, 11.7%).
+of it in 0016, raised ~6% in 0017 (Anton: still easy) (L19 calibrated on a barrel-targeted sequence, 11.7%).
 Earnings = first-clear pay at scripted %/score, no unused balls.
 
 | Lvl | Contract | Bodies | Balls | Scripted % | Goal | Reward | Earn |
 |---|---|---|---|---|---|---|---|
-| 1 | Crate Yard | 50 | 5 | 16.0 | 15 | $140 | $172 |
-| 2 | Glassworks | 104 | 5 | 20.2 | 19 | $170 | $213 |
-| 3 | Block Wall | 170 | 5 | 12.4 | 12 | $210 | $253 |
-| 4 | Twin Towers | 274 | 6 | 17.9 | 17 | $260 | $326 |
-| 5 | Timber Frame | 152 | 6 | 28.9 | 27 | $320 | $404 |
-| 6 | Barrel Depot | 269 | 6 | 47.6 | 44 | $400 | $545 |
-| 7 | High Rise | 376 | 7 | 84.3 | 55 | $480 | $756 |
-| 8 | Fortress | 556 | 8 | 15.3 | 14 | $560 | $722 |
-| 9 | Florida House | 520 | 9 | 43.8 | 41 | $700 | $953 |
-| 10 | Two-Story House | 750 | 9 | 59.6 | 56 | $850 | $1,243 |
-| 11 | Grand Fortress | 741 | 10 | 22.8 | 21 | $1,000 | $1,299 |
-| 12 | Citadel | 757 | 12 | 22.7 | 21 | $1,250 | $1,595 |
-| 13 | Dusty Crates | 105 | 6 | 8.6 | 8 | $420 | $517 |
-| 14 | Adobe Wall | 222 | 6 | 19.8 | 18 | $480 | $614 |
-| 15 | Frontier Store | 276 | 7 | 13.8 | 13 | $560 | $686 |
-| 16 | Water Tower | 188 | 7 | 28.2 | 26 | $640 | $814 |
-| 17 | Grain Silos | 503 | 8 | 30.8 | 28 | $740 | $983 |
-| 18 | Mine Headframe | 184 | 8 | 19.0 | 18 | $840 | $1,021 |
-| 19 | Barrel Corral | 342 | 8 | 11.7 | 11 | $960 | $1,176 |
-| 20 | Main Street | 450 | 9 | 14.0 | 13 | $1,080 | $1,344 |
-| 21 | Canyon Fort | 734 | 9 | 34.3 | 32 | $1,220 | $1,588 |
-| 22 | Train Depot | 345 | 10 | 26.7 | 25 | $1,380 | $1,731 |
-| 23 | Adobe Citadel | 709 | 11 | 25.7 | 24 | $1,560 | $1,974 |
-| 24 | Frontier Fortress | 743 | 12 | 13.7 | 13 | $1,800 | $2,205 |
-| 25 | Container Yard | 115 | 7 | 15.7 | 15 | $700 | $842 |
-| 26 | Warehouse Row | 372 | 7 | 19.4 | 18 | $800 | $1,000 |
-| 27 | Crane Dock | 159 | 8 | 18.2 | 17 | $920 | $1,132 |
-| 28 | Silo Farm | 717 | 8 | 27.9 | 26 | $1,040 | $1,347 |
-| 29 | Factory Floor | 516 | 9 | 42.1 | 39 | $1,180 | $1,535 |
-| 30 | Refinery | 269 | 9 | 50.9 | 40 | $1,340 | $1,849 |
-| 31 | Port Fortress | 466 | 10 | 33.3 | 31 | $1,520 | $1,923 |
-| 32 | Steel Towers | 496 | 10 | 18.5 | 17 | $1,700 | $2,137 |
-| 33 | Chemical Plant | 703 | 11 | 55.0 | 50 | $1,920 | $2,556 |
-| 34 | Harbor Keep | 747 | 11 | 34.5 | 32 | $2,160 | $2,761 |
-| 35 | Industrial Citadel | 696 | 12 | 20.1 | 19 | $2,440 | $3,001 |
-| 36 | Port Authority | 728 | 14 | 16.6 | 16 | $2,800 | $3,365 |
+| 1 | Crate Yard | 50 | 5 | 16.0 | 16 | $140 | $172 |
+| 2 | Glassworks | 104 | 5 | 20.2 | 20 | $170 | $213 |
+| 3 | Block Wall | 170 | 5 | 12.4 | 13 | $210 | $253 |
+| 4 | Twin Towers | 274 | 6 | 17.9 | 18 | $260 | $326 |
+| 5 | Timber Frame | 152 | 6 | 28.9 | 29 | $320 | $404 |
+| 6 | Barrel Depot | 269 | 6 | 47.6 | 47 | $400 | $545 |
+| 7 | High Rise | 376 | 7 | 84.3 | 58 | $480 | $756 |
+| 8 | Fortress | 556 | 8 | 15.3 | 15 | $560 | $722 |
+| 9 | Florida House | 520 | 9 | 43.8 | 43 | $700 | $953 |
+| 10 | Two-Story House | 750 | 9 | 59.6 | 59 | $850 | $1,243 |
+| 11 | Grand Fortress | 741 | 10 | 22.8 | 22 | $1,000 | $1,299 |
+| 12 | Citadel | 757 | 12 | 22.7 | 22 | $1,250 | $1,595 |
+| 13 | Dusty Crates | 105 | 6 | 8.6 | 9 | $420 | $517 |
+| 14 | Adobe Wall | 222 | 6 | 19.8 | 19 | $480 | $614 |
+| 15 | Frontier Store | 276 | 7 | 13.8 | 14 | $560 | $686 |
+| 16 | Water Tower | 188 | 7 | 28.2 | 28 | $640 | $814 |
+| 17 | Grain Silos | 503 | 8 | 30.8 | 30 | $740 | $983 |
+| 18 | Mine Headframe | 184 | 8 | 19.0 | 19 | $840 | $1,021 |
+| 19 | Barrel Corral | 342 | 8 | 11.7 | 12 | $960 | $1,176 |
+| 20 | Main Street | 450 | 9 | 14.0 | 14 | $1,080 | $1,344 |
+| 21 | Canyon Fort | 734 | 9 | 34.3 | 34 | $1,220 | $1,588 |
+| 22 | Train Depot | 345 | 10 | 26.7 | 26 | $1,380 | $1,731 |
+| 23 | Adobe Citadel | 709 | 11 | 25.7 | 25 | $1,560 | $1,974 |
+| 24 | Frontier Fortress | 743 | 12 | 13.7 | 14 | $1,800 | $2,205 |
+| 25 | Container Yard | 115 | 7 | 15.7 | 16 | $700 | $842 |
+| 26 | Warehouse Row | 372 | 7 | 19.4 | 19 | $800 | $1,000 |
+| 27 | Crane Dock | 159 | 8 | 18.2 | 18 | $920 | $1,132 |
+| 28 | Silo Farm | 717 | 8 | 27.9 | 28 | $1,040 | $1,347 |
+| 29 | Factory Floor | 516 | 9 | 42.1 | 41 | $1,180 | $1,535 |
+| 30 | Refinery | 269 | 9 | 50.9 | 42 | $1,340 | $1,849 |
+| 31 | Port Fortress | 466 | 10 | 33.3 | 33 | $1,520 | $1,923 |
+| 32 | Steel Towers | 496 | 10 | 18.5 | 18 | $1,700 | $2,137 |
+| 33 | Chemical Plant | 703 | 11 | 55.0 | 53 | $1,920 | $2,556 |
+| 34 | Harbor Keep | 747 | 11 | 34.5 | 34 | $2,160 | $2,761 |
+| 35 | Industrial Citadel | 696 | 12 | 20.1 | 20 | $2,440 | $3,001 |
+| 36 | Port Authority | 728 | 14 | 16.6 | 17 | $2,800 | $3,365 |
 
 Cumulative first-clear earnings if nothing is bought: $8,581 after
 Chapter 1, $23,234 after Chapter 2, $46,682 after Chapter 3
