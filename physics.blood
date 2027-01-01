@@ -1,0 +1,1334 @@
+// Canon Blood — OBB solver, contacts, support propagation, settle/sleep.
+// Module split 0017 (see REFACTOR-PLAN.md). Same namespace:
+// sibling files share private helpers by short name.
+
+namespace canon_blood
+
+// ------------------------------------------------------------------
+// Rigid-body physics (M1): OBB bodies, SAT collision, sequential
+// impulses with Coulomb friction + restitution, sleeping, fixed
+// substeps. Balls are spheres vs OBB. Ground/table are static planes
+// sampled at body corners. Deterministic: no allocation, no RNG here.
+// ------------------------------------------------------------------
+
+fn quat_rotate(qx: f32, qy: f32, qz: f32, qw: f32, vx: f32, vy: f32, vz: f32, mut out: [f32; 3]) {
+    // v' = v + 2 * q_xyz x (q_xyz x v + qw * v)
+    let cx = qy * vz - qz * vy + qw * vx
+    let cy = qz * vx - qx * vz + qw * vy
+    let cz = qx * vy - qy * vx + qw * vz
+    out[0] = vx + 2.0 * (qy * cz - qz * cy)
+    out[1] = vy + 2.0 * (qz * cx - qx * cz)
+    out[2] = vz + 2.0 * (qx * cy - qy * cx)
+}
+
+fn body_axes(mut s: State, idx: u64, mut out: [f32; 9]) {
+    let o = idx * BODY_STRIDE
+    let qx = s.bodies[o + 6]
+    let qy = s.bodies[o + 7]
+    let qz = s.bodies[o + 8]
+    let qw = s.bodies[o + 9]
+    let ax: [f32; 3] = [0.0, 0.0, 0.0]
+    quat_rotate(qx, qy, qz, qw, 1.0, 0.0, 0.0, mut ax)
+    out[0] = ax[0]
+    out[1] = ax[1]
+    out[2] = ax[2]
+    quat_rotate(qx, qy, qz, qw, 0.0, 1.0, 0.0, mut ax)
+    out[3] = ax[0]
+    out[4] = ax[1]
+    out[5] = ax[2]
+    quat_rotate(qx, qy, qz, qw, 0.0, 0.0, 1.0, mut ax)
+    out[6] = ax[0]
+    out[7] = ax[1]
+    out[8] = ax[2]
+}
+
+// Angular velocity change from an impulse at a world point.
+fn apply_impulse(mut s: State, idx: u64, px: f32, py: f32, pz: f32, ix: f32, iy: f32, iz: f32) {
+    let o = idx * BODY_STRIDE
+    if s.bodies[o + 27] > 0.0 {
+        return
+    }
+    let inv_m = 1.0 / s.bodies[o + 14]
+    s.bodies[o + 3] += ix * inv_m
+    s.bodies[o + 4] += iy * inv_m
+    s.bodies[o + 5] += iz * inv_m
+    let rx = px - s.bodies[o + 0]
+    let ry = py - s.bodies[o + 1]
+    let rz = pz - s.bodies[o + 2]
+    let tx = ry * iz - rz * iy
+    let ty = rz * ix - rx * iz
+    let tz = rx * iy - ry * ix
+    let qx = s.bodies[o + 6]
+    let qy = s.bodies[o + 7]
+    let qz = s.bodies[o + 8]
+    let qw = s.bodies[o + 9]
+    let local: [f32; 3] = [0.0, 0.0, 0.0]
+    quat_rotate(-qx, -qy, -qz, qw, tx, ty, tz, mut local)
+    local[0] *= s.bodies[o + 23]
+    local[1] *= s.bodies[o + 24]
+    local[2] *= s.bodies[o + 25]
+    let world: [f32; 3] = [0.0, 0.0, 0.0]
+    quat_rotate(qx, qy, qz, qw, local[0], local[1], local[2], mut world)
+    s.bodies[o + 10] += world[0]
+    s.bodies[o + 11] += world[1]
+    s.bodies[o + 12] += world[2]
+}
+
+fn point_vel(mut s: State, idx: u64, px: f32, py: f32, pz: f32, mut out: [f32; 3]) {
+    let o = idx * BODY_STRIDE
+    let rx = px - s.bodies[o + 0]
+    let ry = py - s.bodies[o + 1]
+    let rz = pz - s.bodies[o + 2]
+    out[0] = s.bodies[o + 3] + s.bodies[o + 11] * rz - s.bodies[o + 12] * ry
+    out[1] = s.bodies[o + 4] + s.bodies[o + 12] * rx - s.bodies[o + 10] * rz
+    out[2] = s.bodies[o + 5] + s.bodies[o + 10] * ry - s.bodies[o + 11] * rx
+}
+
+// n . ((I^-1 (r x n)) x r) — angular part of effective mass.
+fn angular_term(mut s: State, idx: u64, px: f32, py: f32, pz: f32, nx: f32, ny: f32, nz: f32) -> f32 {
+    let o = idx * BODY_STRIDE
+    let rx = px - s.bodies[o + 0]
+    let ry = py - s.bodies[o + 1]
+    let rz = pz - s.bodies[o + 2]
+    let tx = ry * nz - rz * ny
+    let ty = rz * nx - rx * nz
+    let tz = rx * ny - ry * nx
+    let qx = s.bodies[o + 6]
+    let qy = s.bodies[o + 7]
+    let qz = s.bodies[o + 8]
+    let qw = s.bodies[o + 9]
+    let local: [f32; 3] = [0.0, 0.0, 0.0]
+    quat_rotate(-qx, -qy, -qz, qw, tx, ty, tz, mut local)
+    local[0] *= s.bodies[o + 23]
+    local[1] *= s.bodies[o + 24]
+    local[2] *= s.bodies[o + 25]
+    let world: [f32; 3] = [0.0, 0.0, 0.0]
+    quat_rotate(qx, qy, qz, qw, local[0], local[1], local[2], mut world)
+    let cx = world[1] * rz - world[2] * ry
+    let cy = world[2] * rx - world[0] * rz
+    let cz = world[0] * ry - world[1] * rx
+    nx * cx + ny * cy + nz * cz
+}
+
+// Solve one contact between bodies a and b; n points from a to b.
+// Returns the normal impact speed (negative when approaching).
+fn solve_pair(mut s: State, a: u64, b: u64, nx: f32, ny: f32, nz: f32, depth: f32, px: f32, py: f32, pz: f32, positional: f32) -> f32 {
+    let oa = a * BODY_STRIDE
+    let ob = b * BODY_STRIDE
+    let va0: [f32; 3] = [0.0, 0.0, 0.0]
+    let vb0: [f32; 3] = [0.0, 0.0, 0.0]
+    point_vel(mut s, a, px, py, pz, mut va0)
+    point_vel(mut s, b, px, py, pz, mut vb0)
+    let vn0 = (vb0[0] - va0[0]) * nx + (vb0[1] - va0[1]) * ny + (vb0[2] - va0[2]) * nz
+    // Wake only on a real impact. Waking on depth alone (0011: >0.09)
+    // kept every pile contact awake forever, resetting settle timers.
+    let strong = vn0 < -1.7 || depth > 0.24
+    if strong {
+        wake(mut s, a)
+        wake(mut s, b)
+    }
+    let inv_a = if s.bodies[oa + 27] > 0.0 { 0.0 } else { 1.0 / s.bodies[oa + 14] }
+    let inv_b = if s.bodies[ob + 27] > 0.0 { 0.0 } else { 1.0 / s.bodies[ob + 14] }
+    if inv_a + inv_b <= 0.0 {
+        return vn0
+    }
+    // Positional correction (split by inverse mass, with slop)
+    let corr = positional * clampf(depth - 0.04, 0.0, 0.28) * 0.28 / (inv_a + inv_b)
+    s.bodies[oa + 0] -= nx * corr * inv_a
+    s.bodies[oa + 1] -= ny * corr * inv_a
+    s.bodies[oa + 2] -= nz * corr * inv_a
+    s.bodies[ob + 0] += nx * corr * inv_b
+    s.bodies[ob + 1] += ny * corr * inv_b
+    s.bodies[ob + 2] += nz * corr * inv_b
+    let va: [f32; 3] = [0.0, 0.0, 0.0]
+    let vb: [f32; 3] = [0.0, 0.0, 0.0]
+    point_vel(mut s, a, px, py, pz, mut va)
+    point_vel(mut s, b, px, py, pz, mut vb)
+    let rvx = vb[0] - va[0]
+    let rvy = vb[1] - va[1]
+    let rvz = vb[2] - va[2]
+    let vn = rvx * nx + rvy * ny + rvz * nz
+    if vn >= 0.0 {
+        return vn
+    }
+    let rest = if -vn > 5.0 { (body_restitution(s.bodies[oa + 13]) + body_restitution(s.bodies[ob + 13])) * 0.3 } else { 0.0 }
+    let ang_a = if inv_a > 0.0 { angular_term(mut s, a, px, py, pz, nx, ny, nz) } else { 0.0 }
+    let ang_b = if inv_b > 0.0 { angular_term(mut s, b, px, py, pz, nx, ny, nz) } else { 0.0 }
+    let kn = inv_a + inv_b + ang_a + ang_b
+    let j = -(1.0 + rest) * vn / kn
+    apply_impulse(mut s, a, px, py, pz, -nx * j, -ny * j, -nz * j)
+    apply_impulse(mut s, b, px, py, pz, nx * j, ny * j, nz * j)
+    // Coulomb friction
+    point_vel(mut s, a, px, py, pz, mut va)
+    point_vel(mut s, b, px, py, pz, mut vb)
+    let tx = (vb[0] - va[0]) - ((vb[0] - va[0]) * nx + (vb[1] - va[1]) * ny + (vb[2] - va[2]) * nz) * nx
+    let ty = (vb[1] - va[1]) - ((vb[0] - va[0]) * nx + (vb[1] - va[1]) * ny + (vb[2] - va[2]) * nz) * ny
+    let tz = (vb[2] - va[2]) - ((vb[0] - va[0]) * nx + (vb[1] - va[1]) * ny + (vb[2] - va[2]) * nz) * nz
+    let mu = (body_friction(s.bodies[oa + 13]) + body_friction(s.bodies[ob + 13])) * 0.5
+    let jt_x = -tx / kn
+    let jt_y = -ty / kn
+    let jt_z = -tz / kn
+    let jt_len = sqrtf(jt_x * jt_x + jt_y * jt_y + jt_z * jt_z)
+    let t_len = sqrtf(tx * tx + ty * ty + tz * tz)
+    // Static traction (0014): slow tangential creep is zeroed
+    // outright instead of sliding under the Coulomb cap for ages.
+    let jt_max = mu * j * if t_len < 0.45 { 1.35 } else { 1.05 }
+    if jt_len > jt_max && jt_len > 0.0001 {
+        let scale = jt_max / jt_len
+        jt_x *= scale
+        jt_y *= scale
+        jt_z *= scale
+    }
+    apply_impulse(mut s, a, px, py, pz, -jt_x, -jt_y, -jt_z)
+    apply_impulse(mut s, b, px, py, pz, jt_x, jt_y, jt_z)
+    vn
+}
+
+// Solve one contact between a body and a static surface; n is the
+// surface normal pointing into the body.
+fn solve_static(mut s: State, a: u64, nx: f32, ny: f32, nz: f32, depth: f32, px: f32, py: f32, pz: f32, positional: f32) -> f32 {
+    let oa = a * BODY_STRIDE
+    let inv_a = 1.0 / s.bodies[oa + 14]
+    let corr = positional * clampf(depth - 0.035, 0.0, 0.25) * 0.38
+    s.bodies[oa + 0] += nx * corr
+    s.bodies[oa + 1] += ny * corr
+    s.bodies[oa + 2] += nz * corr
+    let va: [f32; 3] = [0.0, 0.0, 0.0]
+    point_vel(mut s, a, px, py, pz, mut va)
+    let vn = va[0] * nx + va[1] * ny + va[2] * nz
+    if vn >= 0.0 {
+        return vn
+    }
+    let rest = if -vn > 5.0 { body_restitution(s.bodies[oa + 13]) * 0.6 } else { 0.0 }
+    let kn = inv_a + angular_term(mut s, a, px, py, pz, nx, ny, nz)
+    let j = -(1.0 + rest) * vn / kn
+    apply_impulse(mut s, a, px, py, pz, nx * j, ny * j, nz * j)
+    point_vel(mut s, a, px, py, pz, mut va)
+    let vn2 = va[0] * nx + va[1] * ny + va[2] * nz
+    let tx = va[0] - vn2 * nx
+    let ty = va[1] - vn2 * ny
+    let tz = va[2] - vn2 * nz
+    let mu = body_friction(s.bodies[oa + 13])
+    let jt_x = -tx / kn
+    let jt_y = -ty / kn
+    let jt_z = -tz / kn
+    let jt_len = sqrtf(jt_x * jt_x + jt_y * jt_y + jt_z * jt_z)
+    let t_len = sqrtf(tx * tx + ty * ty + tz * tz)
+    let jt_max = mu * j * if t_len < 0.45 { 1.7 } else { 1.3 }
+    if jt_len > jt_max && jt_len > 0.0001 {
+        let scale = jt_max / jt_len
+        jt_x *= scale
+        jt_y *= scale
+        jt_z *= scale
+    }
+    apply_impulse(mut s, a, px, py, pz, jt_x, jt_y, jt_z)
+    // Rolling resistance: ground contact bleeds spin (0014: much
+    // stronger — rolling rubble was a lingering-score source).
+    s.bodies[oa + 10] *= 0.93
+    s.bodies[oa + 11] *= 0.93
+    s.bodies[oa + 12] *= 0.93
+    vn
+}
+
+fn support_point(mut s: State, idx: u64, nx: f32, ny: f32, nz: f32, mut out: [f32; 3]) {
+    let o = idx * BODY_STRIDE
+    let axes: [f32; 9] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    cached_axes(mut s, idx, mut axes)
+    out[0] = s.bodies[o + 0]
+    out[1] = s.bodies[o + 1]
+    out[2] = s.bodies[o + 2]
+    for k in 0..3 {
+        let ax = axes[k * 3 + 0]
+        let ay = axes[k * 3 + 1]
+        let az = axes[k * 3 + 2]
+        let h = s.bodies[o + 20 + k]
+        let sgn = if ax * nx + ay * ny + az * nz >= 0.0 { 1.0 } else { -1.0 }
+        out[0] += ax * h * sgn
+        out[1] += ay * h * sgn
+        out[2] += az * h * sgn
+    }
+}
+
+// SAT OBB vs OBB. On hit, out = [nx, ny, nz, depth, px, py, pz]
+// with n pointing from a to b.
+fn sat_collide(mut s: State, a: u64, b: u64, mut out: [f32; 7]) -> bool {
+    let oa = a * BODY_STRIDE
+    let ob = b * BODY_STRIDE
+    let dx = s.bodies[ob + 0] - s.bodies[oa + 0]
+    let dy = s.bodies[ob + 1] - s.bodies[oa + 1]
+    let dz = s.bodies[ob + 2] - s.bodies[oa + 2]
+    let axes_a: [f32; 9] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let axes_b: [f32; 9] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    cached_axes(mut s, a, mut axes_a)
+    cached_axes(mut s, b, mut axes_b)
+    let test_axes: [f32; 45] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for k in 0..9 {
+        test_axes[k] = axes_a[k]
+        test_axes[9 + k] = axes_b[k]
+    }
+    let axis_idx: u64 = 6
+    for i in 0..3 {
+        for j in 0..3 {
+            let ax = axes_a[i * 3 + 0]
+            let ay = axes_a[i * 3 + 1]
+            let az = axes_a[i * 3 + 2]
+            let bx = axes_b[j * 3 + 0]
+            let by = axes_b[j * 3 + 1]
+            let bz = axes_b[j * 3 + 2]
+            test_axes[axis_idx * 3 + 0] = ay * bz - az * by
+            test_axes[axis_idx * 3 + 1] = az * bx - ax * bz
+            test_axes[axis_idx * 3 + 2] = ax * by - ay * bx
+            axis_idx += 1
+        }
+    }
+    let best_depth: f32 = 1000000.0
+    let best_nx: f32 = 0.0
+    let best_ny: f32 = 1.0
+    let best_nz: f32 = 0.0
+    for t in 0..15 {
+        let nx0 = test_axes[t * 3 + 0]
+        let ny0 = test_axes[t * 3 + 1]
+        let nz0 = test_axes[t * 3 + 2]
+        let len = sqrtf(nx0 * nx0 + ny0 * ny0 + nz0 * nz0)
+        if len < 0.001 {
+            continue
+        }
+        let nx = nx0 / len
+        let ny = ny0 / len
+        let nz = nz0 / len
+        let ra = s.bodies[oa + 20] * absf(nx * axes_a[0] + ny * axes_a[1] + nz * axes_a[2])
+            + s.bodies[oa + 21] * absf(nx * axes_a[3] + ny * axes_a[4] + nz * axes_a[5])
+            + s.bodies[oa + 22] * absf(nx * axes_a[6] + ny * axes_a[7] + nz * axes_a[8])
+        let rb = s.bodies[ob + 20] * absf(nx * axes_b[0] + ny * axes_b[1] + nz * axes_b[2])
+            + s.bodies[ob + 21] * absf(nx * axes_b[3] + ny * axes_b[4] + nz * axes_b[5])
+            + s.bodies[ob + 22] * absf(nx * axes_b[6] + ny * axes_b[7] + nz * axes_b[8])
+        let dist = nx * dx + ny * dy + nz * dz
+        let overlap = ra + rb - absf(dist)
+        if overlap < 0.0 {
+            return false
+        }
+        if overlap < best_depth {
+            best_depth = overlap
+            let sgn = if dist >= 0.0 { 1.0 } else { -1.0 }
+            best_nx = nx * sgn
+            best_ny = ny * sgn
+            best_nz = nz * sgn
+        }
+    }
+    let pa: [f32; 3] = [0.0, 0.0, 0.0]
+    let pb: [f32; 3] = [0.0, 0.0, 0.0]
+    support_point(mut s, a, best_nx, best_ny, best_nz, mut pa)
+    support_point(mut s, b, -best_nx, -best_ny, -best_nz, mut pb)
+    out[0] = best_nx
+    out[1] = best_ny
+    out[2] = best_nz
+    out[3] = best_depth
+    out[4] = (pa[0] + pb[0]) * 0.5
+    out[5] = (pa[1] + pb[1]) * 0.5
+    out[6] = (pa[2] + pb[2]) * 0.5
+    true
+}
+
+fn surface_y(x: f32, z: f32) -> f32 {
+    if x > 3.6 && x < 13.0 && absf(z) < 6.0 {
+        0.35
+    } else if x > -3.5 && x <= 3.6 && z > -5.2 && z < -1.6 {
+        0.28
+    } else {
+        let ex = x / 31.0
+        let ez = z / 21.5
+        if ex * ex + ez * ez < 1.0 { 0.22 } else { -999.0 }
+    }
+}
+
+fn impact_effects(mut s: State, idx: u64, impact: f32, px: f32, py: f32, pz: f32) {
+    if s.header[20] > 0.0 {
+        return
+    }
+    let o = idx * BODY_STRIDE
+    if impact > 4.2 && s.bodies[o + 19] <= 0.12 {
+        // Subtle smoke proportional to impact stress (0012): a faint
+        // gray wisp on a hard hit, nothing on a slight collision.
+        // The flash field doubles as a per-body cooldown so a resting
+        // contact does not re-burst every substep (0011 peaked at
+        // ~15.6k live particles on Level 2, alpha 0.85, near-white).
+        let strength = impact - 4.2
+        s.bodies[o + 19] = clampf(impact / 22.0, 0.18, 0.55)
+        let count = clampf(1.0 + strength * 1.1, 1.0, 13.0).to_u64()
+        burst(mut s, px, py, pz, count, clampf(0.45 + strength * 0.13, 0.45, 1.7), clampf(1.1 + strength * 0.09, 1.1, 2.1), clampf(0.24 + strength * 0.018, 0.24, 0.44), 0.44, 0.42, 0.39, 0.30, -0.15)
+    }
+    if is_glass(s.bodies[o + 13]) && impact > 4.2 {
+        shatter(mut s, idx)
+    }
+    if s.bodies[o + 13] == KIND_DRYWALL && impact > 3.6 {
+        burst(mut s, px, py, pz, 16, 1.7, 1.6, 0.42, 0.56, 0.54, 0.50, 0.55, -0.18)
+        clear_body(mut s, idx, points_for(KIND_DRYWALL))
+    }
+    if is_tile(s.bodies[o + 13]) && impact > 6.8 {
+        let gray = s.bodies[o + 13] == KIND_TILE_GRAY
+        burst(mut s, px, py, pz, 14, 2.0, 1.4, 0.36, if gray { 0.44 } else { 0.55 }, if gray { 0.44 } else { 0.34 }, if gray { 0.46 } else { 0.25 }, 0.55, -0.17)
+        clear_body(mut s, idx, points_for(KIND_TILE))
+    }
+    if is_block(s.bodies[o + 13]) && impact > 9.0 {
+        burst(mut s, px, py, pz, 10, 1.8, 1.6, 0.42, 0.52, 0.48, 0.42, 0.5, -0.17)
+    }
+    // Barrels do NOT detonate from debris impacts (0014): indoor
+    // barrels otherwise chain-explode during any collapse and
+    // launch the roof. Ball hits (below) and blasts set the fuse.
+}
+
+// Collect manifold points: corners of `src` inside `dst` (slightly
+// expanded). Appends to pts (max 4 points), returns new count.
+fn manifold_corners(mut s: State, src: u64, dst: u64, mut pts: [f32; 12], count_in: u64) -> u64 {
+    let os = src * BODY_STRIDE
+    let od = dst * BODY_STRIDE
+    let axes: [f32; 9] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    cached_axes(mut s, src, mut axes)
+    let count = count_in
+    for c in 0..8 {
+        if count >= 4 {
+            break
+        }
+        let sx = if c % 2 == 0 { -1.0 } else { 1.0 }
+        let sy = if (c / 2) % 2 == 0 { -1.0 } else { 1.0 }
+        let sz = if c / 4 == 0 { -1.0 } else { 1.0 }
+        let px = s.bodies[os + 0] + axes[0] * s.bodies[os + 20] * sx + axes[3] * s.bodies[os + 21] * sy + axes[6] * s.bodies[os + 22] * sz
+        let py = s.bodies[os + 1] + axes[1] * s.bodies[os + 20] * sx + axes[4] * s.bodies[os + 21] * sy + axes[7] * s.bodies[os + 22] * sz
+        let pz = s.bodies[os + 2] + axes[2] * s.bodies[os + 20] * sx + axes[5] * s.bodies[os + 21] * sy + axes[8] * s.bodies[os + 22] * sz
+        let local: [f32; 3] = [0.0, 0.0, 0.0]
+        quat_rotate(-s.bodies[od + 6], -s.bodies[od + 7], -s.bodies[od + 8], s.bodies[od + 9], px - s.bodies[od + 0], py - s.bodies[od + 1], pz - s.bodies[od + 2], mut local)
+        if absf(local[0]) < s.bodies[od + 20] + 0.03 && absf(local[1]) < s.bodies[od + 21] + 0.03 && absf(local[2]) < s.bodies[od + 22] + 0.03 {
+            pts[count * 3 + 0] = px
+            pts[count * 3 + 1] = py
+            pts[count * 3 + 2] = pz
+            count += 1
+        }
+    }
+    count
+}
+
+fn cached_axes(mut s: State, idx: u64, mut out: [f32; 9]) {
+    let o = idx * 9
+    for k in 0..9 {
+        out[k] = s.axes[o + k]
+    }
+}
+
+
+// Hardness weld-cutting (Phase B, borrowed from the demo's cannonball
+// that "breaks what is around the hit by hardness"): a hard ball
+// impact snaps welds near the hit point, weakest kinds first.
+fn cut_welds_around(mut s: State, x: f32, y: f32, z: f32, impact: f32) {
+    if impact < 10.0 || s.header[20] > 0.0 {
+        return
+    }
+    let radius = clampf(0.40 + (impact - 10.0) * 0.025, 0.40, 1.0)
+    let nb = s.header[19].to_u64()
+    for bi in 0..nb {
+        let bo = bi * BOND_STRIDE
+        if s.bonds[bo + 6] > 0.0 {
+            let a = s.bonds[bo + 0].to_u64()
+            let b = s.bonds[bo + 1].to_u64()
+            let oa = a * BODY_STRIDE
+            let ob = b * BODY_STRIDE
+            let mx = (s.bodies[oa + 0] + s.bodies[ob + 0]) * 0.5 - x
+            let my = (s.bodies[oa + 1] + s.bodies[ob + 1]) * 0.5 - y
+            let mz = (s.bodies[oa + 2] + s.bodies[ob + 2]) * 0.5 - z
+            let d = sqrtf(mx * mx + my * my + mz * mz)
+            if d < radius {
+                let need = weld_hardness(s.bonds[bo + 7]) * 3.4 * (0.65 + 0.7 * d / radius)
+                if impact > need {
+                    s.bonds[bo + 6] = 0.0
+                    wake(mut s, a)
+                    wake(mut s, b)
+                    bond_break_dust(mut s, s.bonds[bo + 7], s.bonds[bo + 10], 0.18, x + mx, y + my, z + mz)
+                }
+            }
+        }
+    }
+}
+
+
+// Structural support check (0014, Anton's hanging-roof bug): a
+// sleeping roof/truss/gable cluster whose walls are gone has weld
+// err ~ 0, so fatigue never triggers and it floats forever
+// (reproduced: walls deleted, roofAvgY unchanged at 10 s, 0 awake).
+// Every ~0.22 s, propagate "supported" from ground-resting bodies
+// through active welds; high bodies with no weld path to the
+// ground are woken (gravity does the rest) and their welds get a
+// fatigue boost so the cluster breaks up as it falls. Low pile
+// bodies are seeds, so settled rubble is never re-woken by this.
+fn is_structural(kind: f32) -> bool {
+    // Kinds that can carry structural support through the weld
+    // graph. Glass/fabric/drywall/trim/barrels rest by contact and
+    // must not anchor a roof (measured path: gable -> joist ->
+    // fascia -> gutter -> window glass -> kitchen counter).
+    is_block(kind) || is_tile(kind) || kind == KIND_WOOD || kind == KIND_METAL
+        || kind == KIND_GARAGE || kind == KIND_SHUTTER || kind == KIND_DOOR
+        || kind == KIND_STONE || kind == KIND_LAMP_POST || kind == KIND_LAMP_CAP
+}
+
+fn support_check(mut s: State) {
+    let supported: [f32; 768] = [0.0; 768]
+    for i in 0..MAX_BODIES {
+        let o = i * BODY_STRIDE
+        if s.bodies[o + 16] > 0.0 {
+            let surf = surface_y(s.bodies[o + 0], s.bodies[o + 2])
+            let bottom = s.bodies[o + 1] - s.bodies[o + 21]
+            // Seeds are structural ground contact: footing blocks,
+            // lamp bases, low squat bodies. Tall slender pieces
+            // (partition studs, drywall, doors) touching the slab
+            // do NOT seed — otherwise the interior partition
+            // anchors the whole roof in the weld graph after the
+            // real walls are destroyed (measured: roof hung).
+            let kind = s.bodies[o + 13]
+            let structural = is_structural(kind) && (is_block(kind) || kind == KIND_STONE || kind == KIND_LAMP_POST || s.bodies[o + 21] < 0.75)
+            if s.bodies[o + 1] < 0.85 || (structural && surf > -100.0 && bottom < surf + 0.30) {
+                supported[i] = 1.0
+            }
+        }
+    }
+    let nb = s.header[19].to_u64()
+    for pass in 0..28 {
+        let changed: f32 = 0.0
+        for bi in 0..nb {
+            let bo = bi * BOND_STRIDE
+            if s.bonds[bo + 6] > 0.0 {
+                let a = s.bonds[bo + 0].to_u64()
+                let b = s.bonds[bo + 1].to_u64()
+                if s.bodies[a * BODY_STRIDE + 16] > 0.0 && s.bodies[b * BODY_STRIDE + 16] > 0.0
+                    && is_structural(s.bodies[a * BODY_STRIDE + 13])
+                    && is_structural(s.bodies[b * BODY_STRIDE + 13])
+                    // Partition studs (tall slender wood) do not
+                    // carry roof support in the graph: Level 2's
+                    // upstairs studs anchored the roof via floor
+                    // panels and stairs after walls were deleted.
+                    && !(s.bodies[a * BODY_STRIDE + 13] == KIND_WOOD && s.bodies[a * BODY_STRIDE + 21] > 0.8 && s.bodies[a * BODY_STRIDE + 20] < 0.2 && s.bodies[a * BODY_STRIDE + 22] < 0.2)
+                    && !(s.bodies[b * BODY_STRIDE + 13] == KIND_WOOD && s.bodies[b * BODY_STRIDE + 21] > 0.8 && s.bodies[b * BODY_STRIDE + 20] < 0.2 && s.bodies[b * BODY_STRIDE + 22] < 0.2)
+                    && s.bodies[a * BODY_STRIDE + 31] <= 0.0
+                    && s.bodies[b * BODY_STRIDE + 31] <= 0.0 {
+                    if supported[a] != supported[b] {
+                        // Only vertically-adjacent welds carry
+                        // support: long members weld to bodies metres
+                        // away in the near-neighbour graph (a ceiling
+                        // joist was "supported" by a bed 3 m below).
+                        let oa2 = a * BODY_STRIDE
+                        let ob2 = b * BODY_STRIDE
+                        let va = absf(s.axes[a * 9 + 1]) * s.bodies[oa2 + 20]
+                            + absf(s.axes[a * 9 + 4]) * s.bodies[oa2 + 21]
+                            + absf(s.axes[a * 9 + 7]) * s.bodies[oa2 + 22]
+                        let vb = absf(s.axes[b * 9 + 1]) * s.bodies[ob2 + 20]
+                            + absf(s.axes[b * 9 + 4]) * s.bodies[ob2 + 21]
+                            + absf(s.axes[b * 9 + 7]) * s.bodies[ob2 + 22]
+                        if absf(s.bodies[oa2 + 1] - s.bodies[ob2 + 1]) < va + vb + 0.45 {
+                            supported[a] = 1.0
+                            supported[b] = 1.0
+                            changed = 1.0
+                        }
+                    }
+                }
+            }
+        }
+        if changed <= 0.0 {
+            break
+        }
+    }
+    // Wake unsupported high structure only when damage is nearby
+    // (authored distance): some authored pieces are unsupported in
+    // the weld graph yet fine standing (lintel blocks over a
+    // window weld only to glass, lamp caps only to the lantern
+    // head, shutters only to glass/trim). Waking those in an
+    // intact house collapsed Level 2 at idle (measured 24.5%).
+    // A roof whose walls were destroyed has missing/destroyed
+    // bodies within metres of its authored position; an intact
+    // lintel after a shot elsewhere does not.
+    let hang: [f32; 768] = [0.0; 768]
+    for i in 0..MAX_BODIES {
+        let o = i * BODY_STRIDE
+        if s.bodies[o + 16] > 0.0 && supported[i] <= 0.0 && s.bodies[o + 1] > 1.9
+            && is_structural(s.bodies[o + 13]) && s.bodies[o + 13] != KIND_SHUTTER
+            && (s.bodies[o + 31] <= 0.0 || s.bodies[o + 1] > 3.2) {
+            let damage_near: f32 = 0.0
+            for j in 0..MAX_BODIES {
+                let oj = j * BODY_STRIDE
+                let gone = s.bodies[oj + 31] > 0.0
+                    || (s.bodies[oj + 16] <= 0.0 && (s.bodies[oj + 28] != 0.0 || s.bodies[oj + 29] != 0.0))
+                if gone {
+                    let dx = s.bodies[oj + 28] - s.bodies[o + 28]
+                    let dy = s.bodies[oj + 29] - s.bodies[o + 29]
+                    let dz = s.bodies[oj + 30] - s.bodies[o + 30]
+                    if dx * dx + dy * dy + dz * dz < 12.25 {
+                        damage_near = 1.0
+                        break
+                    }
+                }
+            }
+            if damage_near > 0.0 {
+                hang[i] = 1.0
+                wake(mut s, i)
+                s.bodies[o + 17] = 0.0
+            }
+        }
+    }
+    for bi in 0..nb {
+        let bo = bi * BOND_STRIDE
+        if s.bonds[bo + 6] > 0.0 {
+            let a = s.bonds[bo + 0].to_u64()
+            let b = s.bonds[bo + 1].to_u64()
+            let a_hang = hang[a] > 0.0
+            let b_hang = hang[b] > 0.0
+            if a_hang || b_hang {
+                s.bonds[bo + 5] += 25.0
+            }
+        }
+    }
+}
+
+fn step_physics(mut s: State, dt: f32) {
+    // Gravity scale < 1 only during the reset arming settle (eased on).
+    let grav = GRAVITY * if s.header[21] > 0.0 { s.header[21] } else { 1.0 }
+    // Cache body axes once per substep (SAT/manifold/support reuse)
+    for i in 0..MAX_BODIES {
+        if s.bodies[i * BODY_STRIDE + 16] > 0.0 {
+            let ax: [f32; 9] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+            body_axes(mut s, i, mut ax)
+            for k in 0..9 {
+                s.axes[i * 9 + k] = ax[k]
+            }
+        }
+    }
+    // Shockwave / splash rings
+    for i in 0..8 {
+        let o = i * 6
+        if s.rings[o + 4] > 0.0 {
+            let speed = if s.rings[o + 5] > 0.5 { 5.5 } else { 34.0 }
+            s.rings[o + 3] += dt * speed
+            s.rings[o + 4] -= dt * 1.5
+        }
+    }
+    // Fuses + flash decay
+    for i in 0..MAX_BODIES {
+        let o = i * BODY_STRIDE
+        if s.bodies[o + 16] > 0.0 {
+            s.bodies[o + 19] = clampf(s.bodies[o + 19] - dt * 5.0, 0.0, 1.0)
+            if s.bodies[o + 18] > 0.0 && s.header[20] <= 0.0 {
+                s.bodies[o + 18] -= dt
+                if s.bodies[o + 18] <= 0.0 {
+                    let bx = s.bodies[o + 0]
+                    let by = s.bodies[o + 1]
+                    let bz = s.bodies[o + 2]
+                    clear_body(mut s, i, points_for(KIND_BARREL))
+                    explode(mut s, bx, by, bz, 0.5)
+                }
+            }
+        }
+    }
+    // Balls: integrate, trail, floors, sea
+    for bi in 0..MAX_BALLS {
+        let bo = bi * BALL_STRIDE
+        if s.balls[bo + 6] > 0.0 {
+            s.balls[bo + 7] += dt
+            s.balls[bo + 4] -= grav * dt
+            s.balls[bo + 0] += s.balls[bo + 3] * dt
+            s.balls[bo + 1] += s.balls[bo + 4] * dt
+            s.balls[bo + 2] += s.balls[bo + 5] * dt
+            if s.balls[bo + 7] < 2.5 && rand01(mut s) < 0.30 {
+                spawn_particle(mut s, s.balls[bo + 0], s.balls[bo + 1], s.balls[bo + 2], 0.0, 0.25, 0.0, 0.85, 0.24, 0.52, 0.50, 0.47, -0.12)
+            }
+            let floor = surface_y(s.balls[bo + 0], s.balls[bo + 2])
+            if floor > -100.0 && s.balls[bo + 1] < floor + BALL_R && s.balls[bo + 4] < 0.0 {
+                s.balls[bo + 1] = floor + BALL_R
+                let impact = -s.balls[bo + 4]
+                if s.balls[bo + 8] > 1.5 && impact > 3.0 {
+                    s.balls[bo + 6] = 0.0
+                    explode(mut s, s.balls[bo + 0], floor + 0.5, s.balls[bo + 2], 1.0)
+                }
+                s.balls[bo + 4] = impact * 0.34
+                s.balls[bo + 3] *= 0.68
+                s.balls[bo + 5] *= 0.68
+                if impact > 2.0 {
+                    burst(mut s, s.balls[bo + 0], floor + 0.15, s.balls[bo + 2], 5, 1.2, 1.3, 0.36, 0.50, 0.46, 0.40, 0.45, -0.15)
+                }
+            }
+            let ex = s.balls[bo + 0] / 31.0
+            let ez = s.balls[bo + 2] / 21.5
+            if ex * ex + ez * ez > 1.0 && s.balls[bo + 1] < SEA_Y + 0.3 {
+                burst(mut s, s.balls[bo + 0], SEA_Y + 0.4, s.balls[bo + 2], 36, 3.2, 0.9, 0.40, 0.58, 0.76, 0.90, 3.2, 0.42)
+                spawn_ring(mut s, s.balls[bo + 0], SEA_Y + 0.12, s.balls[bo + 2], 1.0)
+                s.balls[bo + 6] = 0.0
+            }
+            if s.balls[bo + 7] > 11.0 {
+                s.balls[bo + 6] = 0.0
+            }
+        }
+    }
+    // Bodies: integrate awake bodies, sleep management
+    for i in 0..MAX_BODIES {
+        let o = i * BODY_STRIDE
+        if s.bodies[o + 16] > 0.0 && s.bodies[o + 27] <= 0.0 {
+            s.bodies[o + 4] -= grav * dt
+            let lin_damp = 1.0 - 0.06 * dt
+            let ang_damp = 1.0 - 0.50 * dt
+            s.bodies[o + 3] *= lin_damp
+            s.bodies[o + 4] *= lin_damp
+            s.bodies[o + 5] *= lin_damp
+            s.bodies[o + 10] *= ang_damp
+            s.bodies[o + 11] *= ang_damp
+            s.bodies[o + 12] *= ang_damp
+            s.bodies[o + 0] += s.bodies[o + 3] * dt
+            s.bodies[o + 1] += s.bodies[o + 4] * dt
+            s.bodies[o + 2] += s.bodies[o + 5] * dt
+            let wx = s.bodies[o + 10]
+            let wy = s.bodies[o + 11]
+            let wz = s.bodies[o + 12]
+            let qx = s.bodies[o + 6]
+            let qy = s.bodies[o + 7]
+            let qz = s.bodies[o + 8]
+            let qw = s.bodies[o + 9]
+            let half = 0.5 * dt
+            let nqx = qx + half * (wx * qw + wy * qz - wz * qy)
+            let nqy = qy + half * (wy * qw + wz * qx - wx * qz)
+            let nqz = qz + half * (wz * qw + wx * qy - wy * qx)
+            let nqw = qw + half * (-wx * qx - wy * qy - wz * qz)
+            let qlen = sqrtf(nqx * nqx + nqy * nqy + nqz * nqz + nqw * nqw)
+            if qlen > 0.0001 {
+                s.bodies[o + 6] = nqx / qlen
+                s.bodies[o + 7] = nqy / qlen
+                s.bodies[o + 8] = nqz / qlen
+                s.bodies[o + 9] = nqw / qlen
+            }
+            // Speed caps: solver positional correction in a dense pile
+            // can otherwise fling bodies at 50+ u/s (measured KE
+            // explosion in support-removal). 20 u/s is still a hard
+            // collapse; the ball (44 max) is not a body and is uncapped.
+            let raw_speed2 = s.bodies[o + 3] * s.bodies[o + 3] + s.bodies[o + 4] * s.bodies[o + 4] + s.bodies[o + 5] * s.bodies[o + 5]
+            let speed_cap = if s.bodies[o + 13] == KIND_TRIM && s.bodies[o + 1] < 2.6 { 3.5 } else if s.bodies[o + 31] > 0.0 && s.bodies[o + 1] < 2.6 { 7.0 } else { 15.0 }
+            if raw_speed2 > speed_cap * speed_cap {
+                let cap_scale = speed_cap / sqrtf(raw_speed2)
+                s.bodies[o + 3] *= cap_scale
+                s.bodies[o + 4] *= cap_scale
+                s.bodies[o + 5] *= cap_scale
+            }
+            let raw_ang2 = wx * wx + wy * wy + wz * wz
+            let ang_cap = if s.bodies[o + 31] > 0.0 && s.bodies[o + 1] < 2.6 { 6.0 } else { 14.0 }
+            if raw_ang2 > ang_cap * ang_cap {
+                let cap_scale = ang_cap / sqrtf(raw_ang2)
+                s.bodies[o + 10] *= cap_scale
+                s.bodies[o + 11] *= cap_scale
+                s.bodies[o + 12] *= cap_scale
+            }
+            let speed2 = s.bodies[o + 3] * s.bodies[o + 3] + s.bodies[o + 4] * s.bodies[o + 4] + s.bodies[o + 5] * s.bodies[o + 5]
+            let ang2 = s.bodies[o + 10] * s.bodies[o + 10] + s.bodies[o + 11] * s.bodies[o + 11] + s.bodies[o + 12] * s.bodies[o + 12]
+            if speed2 < 36.0 && ang2 < 36.0 {
+                // Pile damping (dt-scaled, horizontal+angular): rubble
+                // bleeds energy instead of jittering for minutes.
+                // Vertical is only damped at low total speed, so a
+                // falling body never slow-motion sinks (0012).
+                let rubble_body = s.bodies[o + 31] > 0.0 || s.bodies[o + 13] == KIND_TRIM
+                let pile = 1.0 - (if rubble_body { 11.0 } else { 8.0 }) * dt
+                s.bodies[o + 3] *= pile
+                s.bodies[o + 5] *= pile
+                if rubble_body && speed2 < 9.0 && s.bodies[o + 4] > -2.2 {
+                    // Bleed upward bounce energy; never damp a genuine
+                    // fall (vy < -2.2) into slow-motion sinking.
+                    s.bodies[o + 4] *= 1.0 - 5.0 * dt
+                } else if speed2 < 4.0 {
+                    s.bodies[o + 4] *= 1.0 - 3.5 * dt
+                }
+                let apile = 1.0 - (if rubble_body { 18.0 } else { 13.0 }) * dt
+                s.bodies[o + 10] *= apile
+                s.bodies[o + 11] *= apile
+                s.bodies[o + 12] *= apile
+            }
+            if speed2 < 1.8 && ang2 < 3.2 {
+                // Settle damping (0014 stronger horizontally/angular;
+                // vertical barely touched — per-substep vy damping
+                // made falling clusters hang in slow motion).
+                s.bodies[o + 3] *= 0.60
+                s.bodies[o + 4] *= 0.995
+                s.bodies[o + 5] *= 0.60
+                s.bodies[o + 10] *= 0.52
+                s.bodies[o + 11] *= 0.52
+                s.bodies[o + 12] *= 0.52
+            }
+            // No sleeping in mid-air (0014): blast-launched pieces
+            // used to sleep at trajectory apex and hang at y~7.
+            // Sleep only low, near authored home (standing
+            // structure), or near a surface; island sleep below
+            // still settles quiet pile-top pieces eventually.
+            let home_dx = s.bodies[o + 0] - s.bodies[o + 28]
+            let home_dy = s.bodies[o + 1] - s.bodies[o + 29]
+            let home_dz = s.bodies[o + 2] - s.bodies[o + 30]
+            let home_disp2 = home_dx * home_dx + home_dy * home_dy + home_dz * home_dz
+            let surf_here = surface_y(s.bodies[o + 0], s.bodies[o + 2])
+            let sleep_allowed = s.bodies[o + 1] < 2.8 || home_disp2 < 0.25
+                || (surf_here > -100.0 && s.bodies[o + 1] - s.bodies[o + 21] < surf_here + 0.45)
+            if sleep_allowed && speed2 < 0.30 && ang2 < 0.45 {
+                s.bodies[o + 26] += dt
+                if s.bodies[o + 26] > 0.07 {
+                    s.bodies[o + 27] = 1.0
+                    s.bodies[o + 3] = 0.0
+                    s.bodies[o + 4] = 0.0
+                    s.bodies[o + 5] = 0.0
+                    s.bodies[o + 10] = 0.0
+                    s.bodies[o + 11] = 0.0
+                    s.bodies[o + 12] = 0.0
+                }
+            } else {
+                s.bodies[o + 26] = 0.0
+            }
+            // Forced sleep: rubble that has been slow for a while
+            // sleeps even if pile jitter keeps it above the strict
+            // thresholds (bodies[o+17] is the low-speed timer).
+            // Weld fatigue / hard contacts wake it again.
+            // Forced sleep, but never for a body still near its
+            // authored height up in the air: that may be hanging
+            // structure whose welds must fatigue and drop it.
+            // Forced sleep only for rubble / low pile / displaced
+            // pieces. Sleeping intact high structure mid-collapse
+            // froze the house standing (0013 first attempt: scan
+            // 47% -> 19%); hanging pieces must stay awake so weld
+            // fatigue can drop them. Near-motionless high pieces are
+            // handled by the strict sleep above + weld timer rules.
+            let displaced = s.bodies[o + 29] - s.bodies[o + 1] > 1.2
+            let forced_ok = sleep_allowed && (s.bodies[o + 31] > 0.0 || s.bodies[o + 1] < 2.2 || displaced)
+            if forced_ok && speed2 < 3.24 && ang2 < 6.25 {
+                s.bodies[o + 17] += dt
+                if s.bodies[o + 17] > 0.22 {
+                    s.bodies[o + 27] = 1.0
+                    s.bodies[o + 3] = 0.0
+                    s.bodies[o + 4] = 0.0
+                    s.bodies[o + 5] = 0.0
+                    s.bodies[o + 10] = 0.0
+                    s.bodies[o + 11] = 0.0
+                    s.bodies[o + 12] = 0.0
+                    s.bodies[o + 17] = 0.0
+                }
+            } else {
+                s.bodies[o + 17] = 0.0
+            }
+        }
+    }
+    // Broadphase: uniform grid -> candidate pairs (built once per
+    // substep; sleeping-sleeping pairs are skipped entirely).
+    let heads: [u64; 1024] = [0; 1024]
+    for hi in 0..1024 {
+        heads[hi] = 9999
+    }
+    let next_body: [u64; 768] = [0; 768]
+    for i in 0..MAX_BODIES {
+        let o = i * BODY_STRIDE
+        if s.bodies[o + 16] > 0.0 {
+            let cx = ((s.bodies[o + 0] + 64.0) / 2.4).to_u64()
+            let cy = ((s.bodies[o + 1] + 64.0) / 2.4).to_u64()
+            let cz = ((s.bodies[o + 2] + 64.0) / 2.4).to_u64()
+            let h = (cx * 73856093 ^ cy * 19349663 ^ cz * 83492791) % 1024
+            next_body[i] = heads[h]
+            heads[h] = i
+        } else {
+            next_body[i] = 9999
+        }
+    }
+    let pairs: [u64; 12288] = [0; 12288]
+    let seen: [u64; 768] = [0; 768]
+    let npairs: u64 = 0
+    for i in 0..MAX_BODIES {
+        let oi = i * BODY_STRIDE
+        if s.bodies[oi + 16] > 0.0 {
+            let bcx = ((s.bodies[oi + 0] + 64.0) / 2.4).to_u64()
+            let bcy = ((s.bodies[oi + 1] + 64.0) / 2.4).to_u64()
+            let bcz = ((s.bodies[oi + 2] + 64.0) / 2.4).to_u64()
+            for gx in 0..3 {
+                for gy in 0..3 {
+                    for gz in 0..3 {
+                        let cx = bcx + gx - 1
+                        let cy = bcy + gy - 1
+                        let cz = bcz + gz - 1
+                        let h = (cx * 73856093 ^ cy * 19349663 ^ cz * 83492791) % 1024
+                        let j = heads[h]
+                        let guard: u64 = 0
+                        while j != 9999 && guard < 600 {
+                            if j > i && npairs < 6144 && seen[j] != i + 1 {
+                                seen[j] = i + 1
+                                let oj = j * BODY_STRIDE
+                                if s.bodies[oj + 16] > 0.0 && (s.bodies[oi + 27] <= 0.0 || s.bodies[oj + 27] <= 0.0) {
+                                    let dx = s.bodies[oj + 0] - s.bodies[oi + 0]
+                                    let dy = s.bodies[oj + 1] - s.bodies[oi + 1]
+                                    let dz = s.bodies[oj + 2] - s.bodies[oi + 2]
+                                    let rr = s.bodies[oi + 15] + s.bodies[oj + 15]
+                                    if dx * dx + dy * dy + dz * dz < rr * rr {
+                                        pairs[npairs * 2] = i
+                                        pairs[npairs * 2 + 1] = j
+                                        npairs += 1
+                                    }
+                                }
+                            }
+                            j = next_body[j]
+                            guard += 1
+                        }
+                    }
+                }
+            }
+        }
+    }
+    s.header[18] = npairs.to_f32()
+    // Welds: spring toward initial relative offset; break when
+    // stretched past the armed threshold (with material dust).
+    // Sleeping partners anchor awake bodies until the weld breaks.
+    // During the arming settle (header[20] > 0) welds are unbreakable
+    // and only record their standing load (max stretch under gravity).
+    let arming = s.header[20] > 0.0
+    let nbonds = s.header[19].to_u64()
+    for bi in 0..nbonds {
+        let bo = bi * BOND_STRIDE
+        if s.bonds[bo + 6] > 0.0 {
+            let a = s.bonds[bo + 0].to_u64()
+            let b = s.bonds[bo + 1].to_u64()
+            let oa = a * BODY_STRIDE
+            let ob = b * BODY_STRIDE
+            if s.bodies[oa + 16] <= 0.0 || s.bodies[ob + 16] <= 0.0 {
+                if !arming {
+                    s.bonds[bo + 6] = 0.0
+                }
+                continue
+            }
+            let ex = (s.bodies[ob + 0] - s.bodies[oa + 0]) - s.bonds[bo + 2]
+            let ey = (s.bodies[ob + 1] - s.bodies[oa + 1]) - s.bonds[bo + 3]
+            let ez = (s.bodies[ob + 2] - s.bodies[oa + 2]) - s.bonds[bo + 4]
+            let err2 = ex * ex + ey * ey + ez * ez
+            let wk = s.bonds[bo + 7]
+            let break_err = s.bonds[bo + 8]
+            if s.bodies[oa + 27] > 0.0 && s.bodies[ob + 27] > 0.0 && !arming {
+                // Both asleep: normally skip (intact house err = 0).
+                // But a stretched weld between sleeping bodies is
+                // hanging structure — fatigue must keep progressing
+                // or it freezes mid-air forever (0012 roof fix).
+                if err2 <= 0.0004 || err2 <= break_err * break_err * 0.09 {
+                    continue
+                }
+            }
+            let err = sqrtf(err2)
+            if arming {
+                if err > s.bonds[bo + 10] {
+                    s.bonds[bo + 10] = err
+                }
+            } else {
+                // Weld fatigue: sustained load (e.g. roof hanging from
+                // sleeping tiles after walls fall) wakes the anchor and
+                // eventually snaps the weld, so unsupported structure
+                // falls instead of floating forever. Yielded plastic
+                // welds fatigue ~2x faster.
+                // Fatigue rate scales with how hard the weld is being
+                // pulled relative to its armed strength, so a roof
+                // hanging on stretched welds (0010 playtest: roof
+                // stayed up) fails in ~0.5-2 s instead of holding
+                // forever at err just under the old 0.06 trigger.
+                // Intact house is unaffected: authored err = 0, so
+                // sleeping welds skip above; only stretched welds
+                // between sleeping bodies keep fatiguing.
+                let stress = err / break_err
+                // Rubble welds: once both pieces are already counted
+                // destroyed, the joint is debris glue, not structure —
+                // fatigue it away fast instead of letting authored
+                // offsets yank the pile around forever (0012 settle).
+                let rubble = s.bodies[oa + 31] > 0.0 && s.bodies[ob + 31] > 0.0
+                // Quiet pile: both pieces slow and stretch small —
+                // the weld goes inert (no fatigue, no waking, weak
+                // pull below) so the pile can actually sleep. A real
+                // impact wakes the bodies and the weld resumes.
+                let va2 = s.bodies[oa + 3] * s.bodies[oa + 3] + s.bodies[oa + 4] * s.bodies[oa + 4] + s.bodies[oa + 5] * s.bodies[oa + 5]
+                let vb2 = s.bodies[ob + 3] * s.bodies[ob + 3] + s.bodies[ob + 4] * s.bodies[ob + 4] + s.bodies[ob + 5] * s.bodies[ob + 5]
+                // Quiet only for rubble / low pile — never for a
+                // hanging structure still near authored height, or
+                // fatigue would never snap it down (roof regression).
+                let low_pile = s.bodies[oa + 1] < 2.1 && s.bodies[ob + 1] < 2.1
+                let quiet = (rubble || low_pile) && va2 < 0.64 && vb2 < 0.64 && err < 0.30 && stress < 0.92
+                // 0014: fatigue completes in ~1 s of sustained load
+                // (was ~2.7 s), so secondary collapse and score
+                // creep finish promptly instead of lingering.
+                let fatigue_rate = clampf(stress * 1.12, 0.0, 1.0)
+                    * if s.bonds[bo + 11] > 0.0 { 1.8 } else if weld_is_plastic(wk) { 0.85 } else { 1.0 }
+                    * if rubble { 6.0 } else { 1.35 }
+                if err > 0.018 && !quiet {
+                    s.bonds[bo + 5] += fatigue_rate
+                    // A loaded weld keeps its bodies from sleeping:
+                    // otherwise a hanging frame freezes before fatigue
+                    // can snap it (0012 roof regression).
+                    if stress > if rubble { 0.78 } else { 0.35 } {
+                        s.bodies[oa + 26] = 0.0
+                        s.bodies[ob + 26] = 0.0
+                        s.bodies[oa + 17] = 0.0
+                        s.bodies[ob + 17] = 0.0
+                    }
+                } else {
+                    s.bonds[bo + 5] *= 0.98
+                }
+                if s.bonds[bo + 5] > 55.0 && stress > 0.38 {
+                    // Load transfer: a hanging body must not anchor on
+                    // a sleeping partner indefinitely. Wake only the
+                    // sleeping partner (waking both every substep
+                    // would reset settle timers forever).
+                    if s.bodies[oa + 27] > 0.0 { wake(mut s, a) }
+                    if s.bodies[ob + 27] > 0.0 { wake(mut s, b) }
+                }
+                if s.bonds[bo + 5] > 190.0 {
+                    wake(mut s, a)
+                    wake(mut s, b)
+                    if err > break_err * if rubble { 0.26 } else { 0.34 } {
+                        s.bonds[bo + 6] = 0.0
+                        bond_break_dust(mut s, wk, s.bonds[bo + 10], err, (s.bodies[oa + 0] + s.bodies[ob + 0]) * 0.5, (s.bodies[oa + 1] + s.bodies[ob + 1]) * 0.5, (s.bodies[oa + 2] + s.bodies[ob + 2]) * 0.5)
+                        continue
+                    }
+                    s.bonds[bo + 5] = 95.0
+                }
+                if err > break_err {
+                    s.bonds[bo + 6] = 0.0
+                    wake(mut s, a)
+                    wake(mut s, b)
+                    bond_break_dust(mut s, wk, s.bonds[bo + 10], err, (s.bodies[oa + 0] + s.bodies[ob + 0]) * 0.5, (s.bodies[oa + 1] + s.bodies[ob + 1]) * 0.5, (s.bodies[oa + 2] + s.bodies[ob + 2]) * 0.5)
+                    continue
+                }
+                // Plastic yield: past yield_err the rest offset creeps
+                // toward the current offset — a permanent bend. The
+                // weld keeps holding (weaker pull below) until fatigue
+                // or a larger stretch snaps it.
+                if weld_is_plastic(wk) && err > s.bonds[bo + 9] {
+                    s.bonds[bo + 11] = 1.0
+                    s.bonds[bo + 2] += ex * 0.02
+                    s.bonds[bo + 3] += ey * 0.02
+                    s.bonds[bo + 4] += ez * 0.02
+                }
+            }
+            if err > 0.015 {
+                let inv_a = if s.bodies[oa + 27] > 0.0 && !arming { 0.0 } else { 1.0 / s.bodies[oa + 14] }
+                let inv_b = if s.bodies[ob + 27] > 0.0 && !arming { 0.0 } else { 1.0 / s.bodies[ob + 14] }
+                let wsum = inv_a + inv_b
+                if wsum > 0.0 {
+                    // Positional pull + damping, scaled by weld kind /
+                    // yielded state, substep dt, and pile quietness:
+                    // a slow pile with small stretch gets a near-inert
+                    // weld so springs stop injecting jitter (0012).
+                    let pva2 = s.bodies[oa + 3] * s.bodies[oa + 3] + s.bodies[oa + 4] * s.bodies[oa + 4] + s.bodies[oa + 5] * s.bodies[oa + 5]
+                    let pvb2 = s.bodies[ob + 3] * s.bodies[ob + 3] + s.bodies[ob + 4] * s.bodies[ob + 4] + s.bodies[ob + 5] * s.bodies[ob + 5]
+                    let plow = s.bodies[oa + 1] < 2.1 && s.bodies[ob + 1] < 2.1
+                    let prubble2 = s.bodies[oa + 31] > 0.0 && s.bodies[ob + 31] > 0.0
+                    let pquiet = if !arming && (prubble2 || plow) && pva2 < 0.64 && pvb2 < 0.64 && err < 0.30 { 0.05 } else { 1.0 }
+                    let prubble = if !arming && s.bodies[oa + 31] > 0.0 && s.bodies[ob + 31] > 0.0 { 0.35 } else { 1.0 }
+                    let dt_scale = clampf(dt / 0.0056, 0.5, 1.0)
+                    let damp_scale = clampf(dt / 0.0056, 0.5, 1.0)
+                    let pull = 0.085 * weld_pull_scale(wk, s.bonds[bo + 11]) * pquiet * prubble * dt_scale / wsum
+                    s.bodies[oa + 0] += ex * pull * inv_a
+                    s.bodies[oa + 1] += ey * pull * inv_a
+                    s.bodies[oa + 2] += ez * pull * inv_a
+                    s.bodies[ob + 0] -= ex * pull * inv_b
+                    s.bodies[ob + 1] -= ey * pull * inv_b
+                    s.bodies[ob + 2] -= ez * pull * inv_b
+                    let rvx = s.bodies[ob + 3] - s.bodies[oa + 3]
+                    let rvy = s.bodies[ob + 4] - s.bodies[oa + 4]
+                    let rvz = s.bodies[ob + 5] - s.bodies[oa + 5]
+                    let damp = 0.55 * damp_scale / wsum
+                    s.bodies[oa + 3] += rvx * damp * inv_a
+                    s.bodies[oa + 4] += rvy * damp * inv_a
+                    s.bodies[oa + 5] += rvz * damp * inv_a
+                    s.bodies[ob + 3] -= rvx * damp * inv_b
+                    s.bodies[ob + 4] -= rvy * damp * inv_b
+                    s.bodies[ob + 5] -= rvz * damp * inv_b
+                    let rwx = s.bodies[ob + 10] - s.bodies[oa + 10]
+                    let rwy = s.bodies[ob + 11] - s.bodies[oa + 11]
+                    let rwz = s.bodies[ob + 12] - s.bodies[oa + 12]
+                    let adamp = 0.30 * damp_scale / wsum
+                    s.bodies[oa + 10] += rwx * adamp * inv_a
+                    s.bodies[oa + 11] += rwy * adamp * inv_a
+                    s.bodies[oa + 12] += rwz * adamp * inv_a
+                    s.bodies[ob + 10] -= rwx * adamp * inv_b
+                    s.bodies[ob + 11] -= rwy * adamp * inv_b
+                    s.bodies[ob + 12] -= rwz * adamp * inv_b
+                }
+            }
+        }
+    }
+    // Periodic structural support check (hanging roof, 0014).
+    if !arming {
+        s.header[31] += dt
+        if s.header[31] > 0.22 {
+            s.header[31] = 0.0
+            support_check(mut s)
+        }
+    }
+    // Solver iterations over candidate pairs (fewer when the
+    // collapse is huge, to hold frame rate)
+    let iters: u64 = if npairs > 700 { 1 } else if npairs > 250 { 2 } else { 3 }
+    for iter in 0..iters {
+        for pi in 0..npairs {
+            let i = pairs[pi * 2]
+            let j = pairs[pi * 2 + 1]
+            let oi = i * BODY_STRIDE
+            let oj = j * BODY_STRIDE
+            if s.bodies[oi + 16] > 0.0 && s.bodies[oj + 16] > 0.0 {
+                let hit: [f32; 7] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+                if sat_collide(mut s, i, j, mut hit) {
+                    let pts: [f32; 12] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+                    let want_manifold = iter == 0 && absf(hit[1]) > 0.65 && npairs < 700
+                    let npts = if want_manifold { manifold_corners(mut s, i, j, mut pts, 0) } else { 0 }
+                    let npts2 = if want_manifold { manifold_corners(mut s, j, i, mut pts, npts) } else { 0 }
+                    let worst_vn: f32 = 0.0
+                    if npts2 == 0 {
+                        // Positional correction once per substep, not
+                        // per iteration (repeated teleports popped piles).
+                        worst_vn = solve_pair(mut s, i, j, hit[0], hit[1], hit[2], hit[3], hit[4], hit[5], hit[6], if iter == 0 { 1.0 } else { 0.0 })
+                    } else {
+                        for ppi in 0..npts2 {
+                            let positional = if ppi == 0 && iter == 0 { 1.0 } else { 0.0 }
+                            let vn = solve_pair(mut s, i, j, hit[0], hit[1], hit[2], hit[3], pts[ppi * 3 + 0], pts[ppi * 3 + 1], pts[ppi * 3 + 2], positional)
+                            if vn < worst_vn {
+                                worst_vn = vn
+                            }
+                        }
+                    }
+                    if iter == 0 && worst_vn < -2.6 {
+                        impact_effects(mut s, i, -worst_vn, hit[4], hit[5], hit[6])
+                        impact_effects(mut s, j, -worst_vn, hit[4], hit[5], hit[6])
+                    }
+                }
+            }
+        }
+        // Ball vs body (sphere vs OBB)
+        for bi in 0..MAX_BALLS {
+            let bo = bi * BALL_STRIDE
+            if s.balls[bo + 6] > 0.0 {
+                for i in 0..MAX_BODIES {
+                    let o = i * BODY_STRIDE
+                    if s.bodies[o + 16] > 0.0 && s.balls[bo + 6] > 0.0 {
+                        let rr = s.bodies[o + 15] + BALL_R
+                        let cdx = s.balls[bo + 0] - s.bodies[o + 0]
+                        let cdy = s.balls[bo + 1] - s.bodies[o + 1]
+                        let cdz = s.balls[bo + 2] - s.bodies[o + 2]
+                        let seg_reach = rr + 0.35
+                        if iter == 0 && cdx * cdx + cdy * cdy + cdz * cdz < seg_reach * seg_reach {
+                            // Swept test: previous centre -> current centre
+                            let pvx = s.balls[bo + 0] - s.balls[bo + 3] * dt
+                            let pvy = s.balls[bo + 1] - s.balls[bo + 4] * dt
+                            let pvz = s.balls[bo + 2] - s.balls[bo + 5] * dt
+                            let segx = s.balls[bo + 0] - pvx
+                            let segy = s.balls[bo + 1] - pvy
+                            let segz = s.balls[bo + 2] - pvz
+                            let seg_len2 = segx * segx + segy * segy + segz * segz
+                            if seg_len2 > 0.004 {
+                                let qx0 = s.bodies[o + 6]
+                                let qy0 = s.bodies[o + 7]
+                                let qz0 = s.bodies[o + 8]
+                                let qw0 = s.bodies[o + 9]
+                                let lp: [f32; 3] = [0.0, 0.0, 0.0]
+                                let ld: [f32; 3] = [0.0, 0.0, 0.0]
+                                quat_rotate(-qx0, -qy0, -qz0, qw0, pvx - s.bodies[o + 0], pvy - s.bodies[o + 1], pvz - s.bodies[o + 2], mut lp)
+                                quat_rotate(-qx0, -qy0, -qz0, qw0, segx, segy, segz, mut ld)
+                                let tmin: f32 = 0.0
+                                let tmax: f32 = 1.0
+                                let swept_ok = true
+                                for ax in 0..3 {
+                                    let half_e = s.bodies[o + 20 + ax] + BALL_R * 0.92
+                                    if absf(ld[ax]) < 0.00001 {
+                                        if lp[ax] < -half_e || lp[ax] > half_e {
+                                            swept_ok = false
+                                        }
+                                    } else {
+                                        let ta = (-half_e - lp[ax]) / ld[ax]
+                                        let tb = (half_e - lp[ax]) / ld[ax]
+                                        let t_lo = if ta < tb { ta } else { tb }
+                                        let t_hi = if ta < tb { tb } else { ta }
+                                        if t_lo > tmin { tmin = t_lo }
+                                        if t_hi < tmax { tmax = t_hi }
+                                        if tmin > tmax {
+                                            swept_ok = false
+                                        }
+                                    }
+                                }
+                                // Only rewind on a genuine crossing: entry
+                                // inside the segment, previous centre was
+                                // outside the expanded box.
+                                let prev_inside = absf(lp[0]) < s.bodies[o + 20] + BALL_R && absf(lp[1]) < s.bodies[o + 21] + BALL_R && absf(lp[2]) < s.bodies[o + 22] + BALL_R
+                                if swept_ok && tmin > 0.0 && tmin < 1.0 && !prev_inside {
+                                    s.balls[bo + 0] = pvx + segx * tmin
+                                    s.balls[bo + 1] = pvy + segy * tmin
+                                    s.balls[bo + 2] = pvz + segz * tmin
+                                }
+                            }
+                        }
+                        let dx = s.balls[bo + 0] - s.bodies[o + 0]
+                        let dy = s.balls[bo + 1] - s.bodies[o + 1]
+                        let dz = s.balls[bo + 2] - s.bodies[o + 2]
+                        if dx * dx + dy * dy + dz * dz < rr * rr {
+                            let qx = s.bodies[o + 6]
+                            let qy = s.bodies[o + 7]
+                            let qz = s.bodies[o + 8]
+                            let qw = s.bodies[o + 9]
+                            let local: [f32; 3] = [0.0, 0.0, 0.0]
+                            quat_rotate(-qx, -qy, -qz, qw, dx, dy, dz, mut local)
+                            let cx = clampf(local[0], -s.bodies[o + 20], s.bodies[o + 20])
+                            let cy = clampf(local[1], -s.bodies[o + 21], s.bodies[o + 21])
+                            let cz = clampf(local[2], -s.bodies[o + 22], s.bodies[o + 22])
+                            let closest: [f32; 3] = [0.0, 0.0, 0.0]
+                            quat_rotate(qx, qy, qz, qw, cx, cy, cz, mut closest)
+                            let px = s.bodies[o + 0] + closest[0]
+                            let py = s.bodies[o + 1] + closest[1]
+                            let pz = s.bodies[o + 2] + closest[2]
+                            let nx0 = s.balls[bo + 0] - px
+                            let ny0 = s.balls[bo + 1] - py
+                            let nz0 = s.balls[bo + 2] - pz
+                            let dist = sqrtf(nx0 * nx0 + ny0 * ny0 + nz0 * nz0)
+                            if dist < BALL_R {
+                                let nx = if dist > 0.0001 { nx0 / dist } else { 0.0 }
+                                let ny = if dist > 0.0001 { ny0 / dist } else { 1.0 }
+                                let nz = if dist > 0.0001 { nz0 / dist } else { 0.0 }
+                                let depth = BALL_R - dist
+                                // Push ball out, push body in (inverse mass)
+                                let inv_body = 1.0 / s.bodies[o + 14]
+                                let inv_ball = 1.0 / clampf(s.balls[bo + 9], 4.0, 60.0)
+                                let corr = clampf(depth - 0.003, 0.0, 0.4) * 0.8 / (inv_body + inv_ball)
+                                s.balls[bo + 0] += nx * corr * inv_ball
+                                s.balls[bo + 1] += ny * corr * inv_ball
+                                s.balls[bo + 2] += nz * corr * inv_ball
+                                s.bodies[o + 0] -= nx * corr * inv_body
+                                s.bodies[o + 1] -= ny * corr * inv_body
+                                s.bodies[o + 2] -= nz * corr * inv_body
+                                let vb: [f32; 3] = [0.0, 0.0, 0.0]
+                                point_vel(mut s, i, px, py, pz, mut vb)
+                                let rvx = s.balls[bo + 3] - vb[0]
+                                let rvy = s.balls[bo + 4] - vb[1]
+                                let rvz = s.balls[bo + 5] - vb[2]
+                                let vn = rvx * nx + rvy * ny + rvz * nz
+                                if vn < 0.0 {
+                                    let kn = inv_ball + inv_body + angular_term(mut s, i, px, py, pz, nx, ny, nz)
+                                    let jimp = -1.22 * vn / kn
+                                    s.balls[bo + 3] += nx * jimp * inv_ball
+                                    s.balls[bo + 4] += ny * jimp * inv_ball
+                                    s.balls[bo + 5] += nz * jimp * inv_ball
+                                    wake(mut s, i)
+                                    apply_impulse(mut s, i, px, py, pz, -nx * jimp, -ny * jimp, -nz * jimp)
+                                    if iter == 0 {
+                                        if vn < -7.0 {
+                                            s.header[8] = clampf(s.header[8] + clampf(-vn / 90.0, 0.0, 0.22), 0.0, 0.5)
+                                        }
+                                        if vn < -7.0 {
+                                            let bcount = clampf((-vn - 7.0) * 0.55, 2.0, 12.0).to_u64()
+                                            burst(mut s, px, py, pz, bcount, clampf(0.7 + (-vn) * 0.05, 0.7, 2.0), 1.5, clampf(0.26 + (-vn) * 0.006, 0.26, 0.44), 0.47, 0.44, 0.40, 0.4, -0.16)
+                                        }
+                                        impact_effects(mut s, i, -vn, px, py, pz)
+                                        if s.balls[bo + 8] > 1.5 && vn < -3.0 {
+                                            // Explosive ball (0015/0016):
+                                            // full-strength blast on first
+                                            // hard contact (barrels are 0.5).
+                                            s.balls[bo + 6] = 0.0
+                                            explode(mut s, px, py, pz, 1.0)
+                                        }
+                                        if s.bodies[o + 13] == KIND_BARREL && vn < -5.5 && s.bodies[o + 18] <= 0.0 {
+                                            s.bodies[o + 18] = 0.05
+                                        }
+                                        cut_welds_around(mut s, px, py, pz, -vn * clampf(s.balls[bo + 9] / BALL_MASS, 0.8, 2.6))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Body corners vs static surfaces
+        for i in 0..MAX_BODIES {
+            let o = i * BODY_STRIDE
+            if s.bodies[o + 16] > 0.0 && s.bodies[o + 27] <= 0.0 {
+                let axes: [f32; 9] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+                cached_axes(mut s, i, mut axes)
+                for c in 0..8 {
+                    let sx = if c % 2 == 0 { -1.0 } else { 1.0 }
+                    let sy = if (c / 2) % 2 == 0 { -1.0 } else { 1.0 }
+                    let sz = if c / 4 == 0 { -1.0 } else { 1.0 }
+                    let px = s.bodies[o + 0] + axes[0] * s.bodies[o + 20] * sx + axes[3] * s.bodies[o + 21] * sy + axes[6] * s.bodies[o + 22] * sz
+                    let py = s.bodies[o + 1] + axes[1] * s.bodies[o + 20] * sx + axes[4] * s.bodies[o + 21] * sy + axes[7] * s.bodies[o + 22] * sz
+                    let pz = s.bodies[o + 2] + axes[2] * s.bodies[o + 20] * sx + axes[5] * s.bodies[o + 21] * sy + axes[8] * s.bodies[o + 22] * sz
+                    let surf = surface_y(px, pz)
+                    if surf > -100.0 && py < surf {
+                        let vn = solve_static(mut s, i, 0.0, 1.0, 0.0, surf - py, px, surf, pz, 1.0)
+                        if iter == 0 && vn < -3.0 {
+                            impact_effects(mut s, i, -vn, px, surf + 0.1, pz)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Quiet-scene island sleep (0013): when every awake body has
+    // been slow for a sustained stretch, sleep the slow island
+    // together instead of letting weld/contact micro-wakes keep a
+    // few pieces creeping for tens of seconds. Stretched welds
+    // between sleeping bodies still fatigue and wake/break, so a
+    // hanging frame still comes down; a new shot wakes on impact.
+    if s.header[20] <= 0.0 && s.header[29] > 3.5 {
+        let max_awake_sp2: f32 = 0.0
+        let awake_n: f32 = 0.0
+        for i in 0..MAX_BODIES {
+            let o = i * BODY_STRIDE
+            if s.bodies[o + 16] > 0.0 && s.bodies[o + 27] <= 0.0 {
+                awake_n += 1.0
+                let sp2 = s.bodies[o + 3] * s.bodies[o + 3] + s.bodies[o + 4] * s.bodies[o + 4] + s.bodies[o + 5] * s.bodies[o + 5]
+                if sp2 > max_awake_sp2 { max_awake_sp2 = sp2 }
+            }
+        }
+        if awake_n > 0.0 && max_awake_sp2 < 3.24 {
+            s.header[28] += dt
+            if s.header[28] > 0.18 {
+                for i in 0..MAX_BODIES {
+                    let o = i * BODY_STRIDE
+                    if s.bodies[o + 16] > 0.0 && s.bodies[o + 27] <= 0.0 {
+                        let sp2 = s.bodies[o + 3] * s.bodies[o + 3] + s.bodies[o + 4] * s.bodies[o + 4] + s.bodies[o + 5] * s.bodies[o + 5]
+                        let ang2 = s.bodies[o + 10] * s.bodies[o + 10] + s.bodies[o + 11] * s.bodies[o + 11] + s.bodies[o + 12] * s.bodies[o + 12]
+                        let hdx = s.bodies[o + 0] - s.bodies[o + 28]
+                        let hdy = s.bodies[o + 1] - s.bodies[o + 29]
+                        let hdz = s.bodies[o + 2] - s.bodies[o + 30]
+                        let near_home = hdx * hdx + hdy * hdy + hdz * hdz < 0.25
+                        if sp2 < 1.69 && ang2 < 9.0 && (s.bodies[o + 1] < 2.8 || near_home) {
+                            s.bodies[o + 27] = 1.0
+                            s.bodies[o + 3] = 0.0
+                            s.bodies[o + 4] = 0.0
+                            s.bodies[o + 5] = 0.0
+                            s.bodies[o + 10] = 0.0
+                            s.bodies[o + 11] = 0.0
+                            s.bodies[o + 12] = 0.0
+                        }
+                    }
+                }
+                s.header[28] = 0.0
+            }
+        } else {
+            s.header[28] = 0.0
+        }
+    }
+    // Destruction bookkeeping: displaced, toppled or drowned bodies
+    // count as destroyed (score + destruction %). Suppressed during
+    // the arming settle.
+    if s.header[20] > 0.0 {
+        return
+    }
+    for i in 0..MAX_BODIES {
+        let o = i * BODY_STRIDE
+        if s.bodies[o + 16] > 0.0 && s.bodies[o + 31] <= 0.0 {
+            let dx = s.bodies[o + 0] - s.bodies[o + 28]
+            let dy = s.bodies[o + 1] - s.bodies[o + 29]
+            let dz = s.bodies[o + 2] - s.bodies[o + 30]
+            let disp2 = dx * dx + dy * dy + dz * dz
+            if disp2 > 2.6 || s.bodies[o + 9] < 0.80 {
+                mark_destroyed(mut s, i)
+                burst(mut s, s.bodies[o + 0], s.bodies[o + 1], s.bodies[o + 2], 2, 0.7, 1.3, 0.32, 0.50, 0.46, 0.41, 0.35, -0.13)
+            }
+        }
+        if s.bodies[o + 16] > 0.0 {
+            let ex = s.bodies[o + 0] / 31.0
+            let ez = s.bodies[o + 2] / 21.5
+            if ex * ex + ez * ez > 1.0 && s.bodies[o + 1] < SEA_Y + 0.3 {
+                burst(mut s, s.bodies[o + 0], SEA_Y + 0.4, s.bodies[o + 2], 30, 3.0, 0.9, 0.42, 0.58, 0.76, 0.90, 3.0, 0.42)
+                spawn_ring(mut s, s.bodies[o + 0], SEA_Y + 0.12, s.bodies[o + 2], 1.0)
+                clear_body(mut s, i, points_for(s.bodies[o + 13]))
+            }
+        }
+    }
+}

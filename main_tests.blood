@@ -1,0 +1,513 @@
+// Canon Blood — Blood unit tests (test batch; skipped by builds).
+// Module split 0017 (see REFACTOR-PLAN.md). Same namespace:
+// sibling files share private helpers by short name.
+
+namespace canon_blood
+
+// ------------------------------------------------------------------
+// Tests
+// ------------------------------------------------------------------
+
+test "house resets with bodies and shots" {
+    let s = State { header: [0.0; 32], bodies: [0.0; 24576], balls: [0.0; 1280], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    reset(mut s, 9.0)
+    assert s.header[6] > 350.0
+    assert s.header[6] < 768.0
+    assert s.header[25] == 9.0
+    assert s.header[4] == 9999.0
+}
+
+test "firing consumes a shot and spawns a ball" {
+    let s = State { header: [0.0; 32], bodies: [0.0; 24576], balls: [0.0; 1280], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    reset(mut s, 9.0)
+    fire(mut s)
+    assert s.header[4] == 9999.0
+    assert s.header[30] == 1.0
+    assert s.balls[6] == 1.0
+}
+
+test "simulation is deterministic and finite" {
+    let a = State { header: [0.0; 32], bodies: [0.0; 24576], balls: [0.0; 1280], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let b = State { header: [0.0; 32], bodies: [0.0; 24576], balls: [0.0; 1280], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let pa = Packet { header: [0.0; 32], instances: [0.0; 49152], particles: [0.0; 131072], lane: [0.0; 480] }
+    let pb = Packet { header: [0.0; 32], instances: [0.0; 49152], particles: [0.0; 131072], lane: [0.0; 480] }
+    reset(mut a, 9.0)
+    reset(mut b, 9.0)
+    cb_tick(mut a, mut pa, 0.016, 1, 0, 0.0, 13.0, 27.0, 0, 0, 2)
+    cb_tick(mut b, mut pb, 0.016, 1, 0, 0.0, 13.0, 27.0, 0, 0, 2)
+    for i in 0..150 {
+        cb_tick(mut a, mut pa, 0.016, 0, 0, 0.0, 13.0, 27.0, 0, 0, 2)
+        cb_tick(mut b, mut pb, 0.016, 0, 0, 0.0, 13.0, 27.0, 0, 0, 2)
+    }
+    assert a.header[5] == b.header[5]
+    assert a.header[6] == b.header[6]
+    assert a.bodies[0] == b.bodies[0]
+    assert pa.header[11] > 40.0
+    assert pa.header[13] > 0.0
+}
+
+test "welds are load-armed and authored state restored" {
+    let s = State { header: [0.0; 32], bodies: [0.0; 24576], balls: [0.0; 1280], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    reset(mut s, 9.0)
+    assert s.header[20] == 0.0
+    assert s.header[19] > 1500.0
+    let nb = s.header[19].to_u64()
+    let kinds_seen: [f32; 6] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let min_break: f32 = 10.0
+    let max_break: f32 = 0.0
+    let max_load: f32 = 0.0
+    let footing_sum: f32 = 0.0
+    let footing_n: f32 = 0.0
+    let putty_sum: f32 = 0.0
+    let putty_n: f32 = 0.0
+    for bi in 0..nb {
+        let bo = bi * BOND_STRIDE
+        assert s.bonds[bo + 6] == 1.0
+        assert s.bonds[bo + 8] >= 0.075
+        assert s.bonds[bo + 8] <= 0.37
+        assert s.bonds[bo + 9] <= s.bonds[bo + 8]
+        kinds_seen[s.bonds[bo + 7].to_u64()] += 1.0
+        if s.bonds[bo + 8] < min_break { min_break = s.bonds[bo + 8] }
+        if s.bonds[bo + 8] > max_break { max_break = s.bonds[bo + 8] }
+        if s.bonds[bo + 10] > max_load { max_load = s.bonds[bo + 10] }
+        if s.bonds[bo + 7] == WELD_FOOTING { footing_sum += s.bonds[bo + 8]; footing_n += 1.0 }
+        if s.bonds[bo + 7] == WELD_PUTTY { putty_sum += s.bonds[bo + 8]; putty_n += 1.0 }
+    }
+    // Thresholds actually vary by kind/load, footing stronger than putty
+    assert max_break > min_break + 0.05
+    assert max_load > 0.0
+    assert footing_n > 0.0 && putty_n > 0.0
+    assert footing_sum / footing_n > putty_sum / putty_n
+    let distinct: f32 = 0.0
+    for k in 0..6 {
+        if kinds_seen[k] > 0.0 { distinct += 1.0 }
+    }
+    assert distinct >= 4.0
+    // Authored positions restored exactly, everything asleep
+    for i in 0..MAX_BODIES {
+        let o = i * BODY_STRIDE
+        if s.bodies[o + 16] > 0.0 {
+            assert s.bodies[o + 0] == s.bodies[o + 28]
+            assert s.bodies[o + 1] == s.bodies[o + 29]
+            assert s.bodies[o + 2] == s.bodies[o + 30]
+            assert s.bodies[o + 27] == 1.0
+        }
+    }
+    assert s.header[17] == 0.0
+    assert s.header[22] == 1.0
+    let armed_break = s.bonds[100 * BOND_STRIDE + 8]
+    let armed_load = s.bonds[100 * BOND_STRIDE + 10]
+    reset(mut s, 9.0)
+    assert s.bonds[100 * BOND_STRIDE + 8] == armed_break
+    assert s.bonds[100 * BOND_STRIDE + 10] == armed_load
+    assert s.header[17] == 0.0
+}
+
+test "house settles stable and sleeps" {
+    let s = State { header: [0.0; 32], bodies: [0.0; 24576], balls: [0.0; 1280], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let p = Packet { header: [0.0; 32], instances: [0.0; 49152], particles: [0.0; 131072], lane: [0.0; 480] }
+    reset(mut s, 9.0)
+    for i in 0..240 {
+        cb_tick(mut s, mut p, 0.016, 0, 0, 0.0, 13.0, 27.0, 0, 0, 2)
+    }
+    assert s.header[6] == s.header[16]
+    let max_speed: f32 = 0.0
+    for i in 0..MAX_BODIES {
+        let o = i * BODY_STRIDE
+        if s.bodies[o + 16] > 0.0 {
+            let sp = sqrtf(s.bodies[o + 3] * s.bodies[o + 3] + s.bodies[o + 4] * s.bodies[o + 4] + s.bodies[o + 5] * s.bodies[o + 5])
+            if sp > max_speed {
+                max_speed = sp
+            }
+        }
+    }
+    assert max_speed < 0.35
+}
+
+test "level 2 resets, arms, idles stable, roof falls without supports" {
+    let s = State { header: [0.0; 32], bodies: [0.0; 24576], balls: [0.0; 1280], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let p = Packet { header: [0.0; 32], instances: [0.0; 49152], particles: [0.0; 131072], lane: [0.0; 480] }
+    reset(mut s, 10.0)
+    assert s.header[25] == 10.0
+    assert s.header[16] > 550.0
+    assert s.header[16] < 768.0
+    assert s.header[19] > 1500.0
+    assert s.header[19] <= 4096.0
+    for i in 0..240 {
+        cb_tick(mut s, mut p, 0.016, 0, 0, 0.0, 13.0, 27.0, 0, 0, 2)
+    }
+    assert s.header[17] == 0.0
+    assert p.header[25] == 10.0
+    // Support removal regression (0010 playtest: roof stayed up):
+    // delete low wall blocks, wake the rest, roof must come down.
+    let roof_y0: f32 = 0.0
+    let roof_n: f32 = 0.0
+    for i in 0..MAX_BODIES {
+        let o = i * BODY_STRIDE
+        if s.bodies[o + 13] == KIND_TILE_GRAY && s.bodies[o + 29] > 5.6 {
+            roof_y0 += s.bodies[o + 1]
+            roof_n += 1.0
+        }
+        if s.bodies[o + 16] > 0.0 && s.bodies[o + 13] == KIND_BLOCK_GRAY && s.bodies[o + 29] < 3.0 {
+            s.bodies[o + 16] = 0.0
+        } else if s.bodies[o + 16] > 0.0 {
+            wake(mut s, i)
+        }
+    }
+    assert roof_n > 40.0
+    for i in 0..500 {
+        cb_tick(mut s, mut p, 0.016, 0, 0, 0.0, 13.0, 27.0, 0, 0, 2)
+    }
+    let roof_y1: f32 = 0.0
+    for i in 0..MAX_BODIES {
+        let o = i * BODY_STRIDE
+        if s.bodies[o + 13] == KIND_TILE_GRAY && s.bodies[o + 29] > 5.6 {
+            roof_y1 += s.bodies[o + 1]
+        }
+    }
+    assert roof_y1 / roof_n < roof_y0 / roof_n - 2.0
+    // Level switch back to 1 via tick request
+    cb_tick(mut s, mut p, 0.016, 0, 0, 0.0, 13.0, 27.0, 9, 0, 2)
+    assert s.header[25] == 9.0
+    assert s.header[17] == 0.0
+}
+
+test "level 1 roof falls without supports" {
+    let s = State { header: [0.0; 32], bodies: [0.0; 24576], balls: [0.0; 1280], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let p = Packet { header: [0.0; 32], instances: [0.0; 49152], particles: [0.0; 131072], lane: [0.0; 480] }
+    reset(mut s, 9.0)
+    let roof_y0: f32 = 0.0
+    let roof_n: f32 = 0.0
+    for i in 0..MAX_BODIES {
+        let o = i * BODY_STRIDE
+        if s.bodies[o + 13] == KIND_TILE && s.bodies[o + 29] > 3.8 {
+            roof_y0 += s.bodies[o + 1]
+            roof_n += 1.0
+        }
+        if s.bodies[o + 16] > 0.0 && s.bodies[o + 13] == KIND_BLOCK && s.bodies[o + 29] < 2.2 {
+            s.bodies[o + 16] = 0.0
+        } else if s.bodies[o + 16] > 0.0 {
+            wake(mut s, i)
+        }
+    }
+    assert roof_n > 40.0
+    for i in 0..500 {
+        cb_tick(mut s, mut p, 0.016, 0, 0, 0.0, 13.0, 27.0, 0, 0, 2)
+    }
+    let roof_y1: f32 = 0.0
+    let max_speed: f32 = 0.0
+    for i in 0..MAX_BODIES {
+        let o = i * BODY_STRIDE
+        if s.bodies[o + 13] == KIND_TILE && s.bodies[o + 29] > 3.8 {
+            roof_y1 += s.bodies[o + 1]
+        }
+        if s.bodies[o + 16] > 0.0 {
+            let sp = sqrtf(s.bodies[o + 3] * s.bodies[o + 3] + s.bodies[o + 4] * s.bodies[o + 4] + s.bodies[o + 5] * s.bodies[o + 5])
+            if sp > max_speed { max_speed = sp }
+        }
+    }
+    assert roof_y1 / roof_n < roof_y0 / roof_n - 2.0
+    assert max_speed < 20.5
+}
+
+test "firing continues past 50 percent and impact smoke stays subtle" {
+    let s = State { header: [0.0; 32], bodies: [0.0; 24576], balls: [0.0; 1280], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let p = Packet { header: [0.0; 32], instances: [0.0; 49152], particles: [0.0; 131072], lane: [0.0; 480] }
+    reset(mut s, 9.0)
+    // Mark 60% destroyed: no win lock may engage (0012).
+    let marked: f32 = 0.0
+    for i in 0..MAX_BODIES {
+        let o = i * BODY_STRIDE
+        if s.bodies[o + 16] > 0.0 && marked < s.header[16] * 0.6 {
+            s.bodies[o + 31] = 1.0
+            marked += 1.0
+        }
+    }
+    s.header[17] = marked
+    let shots0 = s.header[30]
+    cb_tick(mut s, mut p, 0.016, 1, 0, 0.0, 13.0, 30.0, 0, 0, 2)
+    assert s.header[30] == shots0 + 1.0
+    assert p.header[14] >= 1.0
+    let ball_alive: f32 = 0.0
+    for i in 0..MAX_BALLS {
+        if s.balls[i * BALL_STRIDE + 6] > 0.0 { ball_alive = 1.0 }
+    }
+    assert ball_alive == 1.0
+    // Impact smoke: packet alpha stays faint after the ball lands.
+    let max_alpha: f32 = 0.0
+    for t in 0..140 {
+        cb_tick(mut s, mut p, 0.016, 0, 0, 0.0, 13.0, 30.0, 0, 0, 2)
+        if t > 40 {
+            let np = p.header[12].to_u64()
+            for i in 0..np {
+                let a = p.particles[i * 8 + 7]
+                if a > max_alpha { max_alpha = a }
+            }
+        }
+    }
+    assert max_alpha < 0.5
+}
+
+test "score combo builds and decays, lamps are bodies" {
+    let s = State { header: [0.0; 32], bodies: [0.0; 24576], balls: [0.0; 1280], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let p = Packet { header: [0.0; 32], instances: [0.0; 49152], particles: [0.0; 131072], lane: [0.0; 480] }
+    reset(mut s, 10.0)
+    let lamp_n: f32 = 0.0
+    let lamp_head: u64 = MAX_BODIES
+    for i in 0..MAX_BODIES {
+        let o = i * BODY_STRIDE
+        if s.bodies[o + 16] > 0.0 && s.bodies[o + 13] >= KIND_LAMP_POST {
+            lamp_n += 1.0
+            if s.bodies[o + 13] == KIND_LAMP_HEAD && lamp_head >= MAX_BODIES { lamp_head = i }
+        }
+    }
+    // Yard lamp + 2 terrace lamps, 6 bodies each.
+    assert lamp_n == 18.0
+    assert lamp_head < MAX_BODIES
+    let score0 = s.header[5]
+    mark_destroyed(mut s, lamp_head)
+    assert s.header[5] > score0
+    assert s.header[26] == 1.0
+    // Chain a second destruction inside the window: multiplier > 1.
+    let second: u64 = MAX_BODIES
+    for i in 0..MAX_BODIES {
+        let o = i * BODY_STRIDE
+        if s.bodies[o + 16] > 0.0 && s.bodies[o + 31] <= 0.0 && second >= MAX_BODIES { second = i }
+    }
+    mark_destroyed(mut s, second)
+    assert s.header[26] == 2.0
+    assert combo_multiplier(s.header[26]) > 1.0
+    // Decay: 3 s of ticks clears the combo.
+    for i in 0..190 {
+        cb_tick(mut s, mut p, 0.016, 0, 0, 0.0, 13.0, 30.0, 0, 0, 2)
+    }
+    assert s.header[26] == 0.0
+    assert p.header[14] == 1.0
+}
+
+test "explosion spawns layered fire and smoke" {
+    let s = State { header: [0.0; 32], bodies: [0.0; 24576], balls: [0.0; 1280], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let p = Packet { header: [0.0; 32], instances: [0.0; 49152], particles: [0.0; 131072], lane: [0.0; 480] }
+    reset(mut s, 9.0)
+    explode(mut s, 3.6, 1.1, -5.6, 1.0)
+    let fire_n: f32 = 0.0
+    let smoke_n: f32 = 0.0
+    let debris_n: f32 = 0.0
+    for i in 0..MAX_PARTICLES {
+        let o = i * PARTICLE_STRIDE
+        if s.particles[o + 6] > 0.0 {
+            if s.particles[o + 12] > 1.2 { fire_n += 1.0 }
+            else if s.particles[o + 12] < 0.0 { smoke_n += 1.0 }
+            else if s.particles[o + 12] > 0.92 { debris_n += 1.0 }
+        }
+    }
+    assert fire_n > 150.0
+    assert smoke_n > 150.0
+    assert debris_n > 40.0
+    assert s.header[11] < 1.0
+    cb_tick(mut s, mut p, 0.016, 0, 0, 0.0, 13.0, 30.0, 0, 0, 2)
+    assert p.header[12] > 400.0
+}
+
+test "roof falls when walls destroyed, no waking (0014 hanging roof)" {
+    // Anton's bug: walls destroyed, roof hung forever because the
+    // sleeping cluster had weld err ~ 0 and fatigue never fired.
+    // Delete every wall block below wall-top, wake nothing: the
+    // support check must find no weld path to the ground and drop
+    // the roof on both levels.
+    for lvl in 0..2 {
+        let s = State { header: [0.0; 32], bodies: [0.0; 24576], balls: [0.0; 1280], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+        let p = Packet { header: [0.0; 32], instances: [0.0; 49152], particles: [0.0; 131072], lane: [0.0; 480] }
+        let level = if lvl == 0 { 9.0 } else { 10.0 }
+        reset(mut s, level)
+        let wall_kind = if lvl == 0 { KIND_BLOCK } else { KIND_BLOCK_GRAY }
+        let wall_top = if lvl == 0 { 3.71 } else { 5.81 }
+        let tile_kind = if lvl == 0 { KIND_TILE } else { KIND_TILE_GRAY }
+        let roof_min_home = if lvl == 0 { 3.8 } else { 5.6 }
+        let roof_y0: f32 = 0.0
+        let roof_n: f32 = 0.0
+        for i in 0..MAX_BODIES {
+            let o = i * BODY_STRIDE
+            if s.bodies[o + 16] > 0.0 && s.bodies[o + 13] == tile_kind && s.bodies[o + 29] > roof_min_home {
+                roof_y0 += s.bodies[o + 1]
+                roof_n += 1.0
+            }
+            if s.bodies[o + 16] > 0.0 && s.bodies[o + 13] == wall_kind && s.bodies[o + 29] < wall_top {
+                s.bodies[o + 16] = 0.0
+            }
+        }
+        assert roof_n > 40.0
+        for i in 0..560 {
+            cb_tick(mut s, mut p, 0.016, 0, 0, 0.0, 13.0, 30.0, 0, 0, 2)
+        }
+        let roof_y1: f32 = 0.0
+        let roof_alive: f32 = 0.0
+        for i in 0..MAX_BODIES {
+            let o = i * BODY_STRIDE
+            if s.bodies[o + 16] > 0.0 && s.bodies[o + 13] == tile_kind && s.bodies[o + 29] > roof_min_home {
+                roof_y1 += s.bodies[o + 1]
+                roof_alive += 1.0
+            }
+        }
+        assert roof_alive > 10.0
+        assert roof_y1 / roof_alive < roof_y0 / roof_n - 2.0
+    }
+}
+
+test "rapid fire unlimited, indoor barrels present (0014)" {
+    let s = State { header: [0.0; 32], bodies: [0.0; 24576], balls: [0.0; 1280], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    reset(mut s, 9.0)
+    let barrels: f32 = 0.0
+    let indoor: f32 = 0.0
+    for i in 0..MAX_BODIES {
+        let o = i * BODY_STRIDE
+        if s.bodies[o + 16] > 0.0 && s.bodies[o + 13] == KIND_BARREL {
+            barrels += 1.0
+            if s.bodies[o + 28] > 4.6 { indoor += 1.0 }
+        }
+    }
+    assert barrels == 5.0
+    assert indoor == 4.0
+    // 100 rapid shots: every one spawns a present ball.
+    for i in 0..100 {
+        fire(mut s)
+    }
+    let alive: f32 = 0.0
+    for i in 0..MAX_BALLS {
+        if s.balls[i * BALL_STRIDE + 6] > 0.0 { alive += 1.0 }
+    }
+    assert alive == 100.0
+    assert s.header[30] == 100.0
+    // Past pool size the oldest ball recycles; fire never refuses.
+    for i in 0..60 {
+        fire(mut s)
+    }
+    let alive2: f32 = 0.0
+    for i in 0..MAX_BALLS {
+        if s.balls[i * BALL_STRIDE + 6] > 0.0 { alive2 += 1.0 }
+    }
+    assert alive2 == 128.0
+    assert s.header[30] == 160.0
+    reset(mut s, 10.0)
+    let barrels2: f32 = 0.0
+    let indoor2: f32 = 0.0
+    for i in 0..MAX_BODIES {
+        let o = i * BODY_STRIDE
+        if s.bodies[o + 16] > 0.0 && s.bodies[o + 13] == KIND_BARREL {
+            barrels2 += 1.0
+            if s.bodies[o + 28] > 5.7 { indoor2 += 1.0 }
+        }
+    }
+    assert barrels2 == 6.0
+    assert indoor2 == 4.0
+}
+
+test "indoor barrel blast guts house and settles (0014/0016 half-strength)" {
+    let s = State { header: [0.0; 32], bodies: [0.0; 24576], balls: [0.0; 1280], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let p = Packet { header: [0.0; 32], instances: [0.0; 49152], particles: [0.0; 131072], lane: [0.0; 480] }
+    reset(mut s, 10.0)
+    let barrel: u64 = MAX_BODIES
+    for i in 0..MAX_BODIES {
+        let o = i * BODY_STRIDE
+        if s.bodies[o + 16] > 0.0 && s.bodies[o + 13] == KIND_BARREL && s.bodies[o + 28] > 5.7 && barrel >= MAX_BODIES {
+            barrel = i
+        }
+    }
+    assert barrel < MAX_BODIES
+    s.bodies[barrel * BODY_STRIDE + 18] = 0.01
+    wake(mut s, barrel)
+    // Half-strength barrels (0016) chain more slowly: the big
+    // secondary collapse lands around 5-6 s, settled by ~8 s.
+    for i in 0..750 {
+        cb_tick(mut s, mut p, 0.016, 0, 0, 0.0, 13.0, 30.0, 0, 0, 2)
+    }
+    // One indoor detonation (plus chains) destroys a large share.
+    assert s.header[17] > s.header[16] * 0.35
+    let score_a = s.header[5]
+    for i in 0..125 {
+        cb_tick(mut s, mut p, 0.016, 0, 0, 0.0, 13.0, 30.0, 0, 0, 2)
+    }
+    // Score creep stops: < 2% growth over the next 2 s.
+    assert s.header[5] < score_a * 1.02 + 200.0
+    let awake: f32 = 0.0
+    for i in 0..MAX_BODIES {
+        let o = i * BODY_STRIDE
+        if s.bodies[o + 16] > 0.0 && s.bodies[o + 27] <= 0.0 {
+            awake += 1.0
+        }
+    }
+    assert awake < 30.0
+}
+
+test "campaign levels 1-6 build and idle (0015)" {
+    let s = State { header: [0.0; 32], bodies: [0.0; 24576], balls: [0.0; 1280], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let p = Packet { header: [0.0; 32], instances: [0.0; 49152], particles: [0.0; 131072], lane: [0.0; 480] }
+    for lvl in 1..7 {
+        reset(mut s, lvl.to_f32())
+        assert s.header[16] > 30.0
+        assert s.header[16] < 768.0
+        assert s.header[19] <= 4096.0
+        for i in 0..180 {
+            cb_tick(mut s, mut p, 0.016, 0, 0, 0.0, 13.0, 30.0, 0, 0, 0)
+        }
+        assert s.header[17] == 0.0
+        assert p.header[13] == 0.0
+    }
+}
+
+test "campaign chapters and bonus build and idle (0015/0016)" {
+    let s = State { header: [0.0; 32], bodies: [0.0; 24576], balls: [0.0; 1280], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let p = Packet { header: [0.0; 32], instances: [0.0; 49152], particles: [0.0; 131072], lane: [0.0; 480] }
+    for lvl in 7..37 {
+        reset(mut s, lvl.to_f32())
+        assert s.header[16] > 30.0
+        assert s.header[16] < 768.0
+        assert s.header[19] <= 4096.0
+        for i in 0..180 {
+            cb_tick(mut s, mut p, 0.016, 0, 0, 0.0, 13.0, 30.0, 0, 0, 0)
+        }
+        assert s.header[17] == 0.0
+        assert p.header[13] == 0.0
+    }
+    for lvl in 101..106 {
+        reset(mut s, lvl.to_f32())
+        assert s.header[16] > 30.0
+        assert s.header[16] < 768.0
+        assert s.header[19] <= 4096.0
+    }
+}
+
+test "aim tiers rough hint and explosive ball (0015/0016)" {
+    let s = State { header: [0.0; 32], bodies: [0.0; 24576], balls: [0.0; 1280], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let p = Packet { header: [0.0; 32], instances: [0.0; 49152], particles: [0.0; 131072], lane: [0.0; 480] }
+    reset(mut s, 3.0)
+    cb_tick(mut s, mut p, 0.016, 0, 0, 0.0, 13.0, 30.0, 0, 0, 0)
+    assert p.header[13] == 0.0
+    cb_tick(mut s, mut p, 0.016, 0, 0, 0.0, 13.0, 30.0, 0, 0, 1)
+    // Tier 1 (0016): at most 12 sparse dots, deliberately offset
+    // from the true arc (tier 2 point at 3x step ~ same time).
+    assert p.header[13] > 0.0
+    assert p.header[13] <= 12.0
+    let rough_x = p.lane[5 * 3 + 0]
+    let rough_y = p.lane[5 * 3 + 1]
+    let rough_z = p.lane[5 * 3 + 2]
+    cb_tick(mut s, mut p, 0.016, 0, 0, 0.0, 13.0, 30.0, 0, 0, 2)
+    assert p.header[13] > 34.0
+    let dx = rough_x - p.lane[17 * 3 + 0]
+    let dy = rough_y - p.lane[17 * 3 + 1]
+    let dz = rough_z - p.lane[17 * 3 + 2]
+    assert sqrtf(dx * dx + dy * dy + dz * dz) > 0.15
+    // Heavy retired (0016): type 1 behaves as a standard ball.
+    cb_tick(mut s, mut p, 0.016, 1, 0, 0.0, 10.0, 34.0, 0, 1, 2)
+    assert s.balls[8] == 1.0
+    assert s.balls[9] == BALL_MASS
+    reset(mut s, 3.0)
+    let before = s.header[17]
+    cb_tick(mut s, mut p, 0.016, 1, 0, 0.0, 10.0, 34.0, 0, 2, 2)
+    assert s.balls[8] == 2.0
+    for i in 0..240 {
+        cb_tick(mut s, mut p, 0.016, 0, 0, 0.0, 10.0, 34.0, 0, 2, 2)
+    }
+    assert s.header[17] > before + 5.0
+    assert p.header[28] == 0.0
+}

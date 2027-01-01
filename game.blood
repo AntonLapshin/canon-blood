@@ -1,0 +1,338 @@
+// Canon Blood — Particles, balls, blast, destruction/scoring.
+// Module split 0017 (see REFACTOR-PLAN.md). Same namespace:
+// sibling files share private helpers by short name.
+
+namespace canon_blood
+
+// ------------------------------------------------------------------
+// Particles
+// ------------------------------------------------------------------
+
+fn spawn_particle(mut s: State, x: f32, y: f32, z: f32, vx: f32, vy: f32, vz: f32, life: f32, size: f32, r: f32, g: f32, b: f32, alpha: f32) {
+    // Find a dead slot starting from a rotating cursor in header[15].
+    let start = s.header[15].to_u64() % MAX_PARTICLES
+    let slot: u64 = MAX_PARTICLES
+    for k in 0..256 {
+        let i = (start + k) % MAX_PARTICLES
+        if s.particles[i * PARTICLE_STRIDE + 6] <= 0.0 {
+            slot = i
+            break
+        }
+    }
+    if slot >= MAX_PARTICLES {
+        return
+    }
+    s.header[15] = (slot + 1).to_f32()
+    let o = slot * PARTICLE_STRIDE
+    s.particles[o + 0] = x
+    s.particles[o + 1] = y
+    s.particles[o + 2] = z
+    s.particles[o + 3] = vx
+    s.particles[o + 4] = vy
+    s.particles[o + 5] = vz
+    s.particles[o + 6] = life
+    s.particles[o + 7] = life
+    s.particles[o + 8] = size
+    s.particles[o + 9] = r
+    s.particles[o + 10] = g
+    s.particles[o + 11] = b
+    s.particles[o + 12] = alpha
+}
+
+fn burst(mut s: State, x: f32, y: f32, z: f32, count: u64, speed: f32, life: f32, size: f32, r: f32, g: f32, b: f32, up: f32, alpha: f32) {
+    for i in 0..count {
+        let a = rand_range(mut s, 0.0, 6.28318)
+        let e = rand_range(mut s, -1.0, 1.0)
+        let sp = speed * rand_range(mut s, 0.25, 1.0)
+        let horiz = sqrtf(1.0 - e * e)
+        spawn_particle(mut s, x, y, z, cosf(a) * horiz * sp, e * sp + up, sinf(a) * horiz * sp, life * rand_range(mut s, 0.5, 1.15), size * rand_range(mut s, 0.6, 1.5), r, g, b, alpha)
+    }
+}
+
+fn step_particles(mut s: State, dt: f32) {
+    for i in 0..MAX_PARTICLES {
+        let o = i * PARTICLE_STRIDE
+        if s.particles[o + 6] > 0.0 {
+            s.particles[o + 6] -= dt
+            if s.particles[o + 12] < 0.0 {
+                // Smoke: buoyant, draggy, drifts up and hangs.
+                s.particles[o + 4] += 0.85 * dt
+                let drag = 1.0 - 2.4 * dt
+                s.particles[o + 3] *= drag
+                s.particles[o + 4] *= 1.0 - 1.1 * dt
+                s.particles[o + 5] *= drag
+            } else if s.particles[o + 12] > 1.2 {
+                // Fireball (0013): strong drag + buoyancy so it
+                // billows up as it cools instead of flying apart.
+                s.particles[o + 4] += 3.2 * dt
+                let drag = 1.0 - 3.4 * dt
+                s.particles[o + 3] *= drag
+                s.particles[o + 4] *= 1.0 - 1.6 * dt
+                s.particles[o + 5] *= drag
+            } else if s.particles[o + 12] > 0.92 {
+                // Debris (0013): near-ballistic.
+                s.particles[o + 4] -= 9.5 * dt
+                let drag = 1.0 - 0.35 * dt
+                s.particles[o + 3] *= drag
+                s.particles[o + 5] *= drag
+            } else {
+                s.particles[o + 4] -= 2.2 * dt
+                let drag = 1.0 - 1.6 * dt
+                s.particles[o + 3] *= drag
+                s.particles[o + 4] *= 1.0 - 0.7 * dt
+                s.particles[o + 5] *= drag
+            }
+            s.particles[o + 0] += s.particles[o + 3] * dt
+            s.particles[o + 1] += s.particles[o + 4] * dt
+            s.particles[o + 2] += s.particles[o + 5] * dt
+        }
+    }
+}
+
+// ------------------------------------------------------------------
+// Gameplay
+// ------------------------------------------------------------------
+
+fn aim_dir(az_deg: f32, el_deg: f32, mut out: [f32; 3]) {
+    let az = az_deg * 0.01745329
+    let el = el_deg * 0.01745329
+    out[0] = cosf(el) * cosf(az)
+    out[1] = sinf(el)
+    out[2] = cosf(el) * sinf(az)
+}
+
+fn fire(mut s: State) {
+    // No win lock (0012), no present-balls limit (0014): pool is
+    // 128 and the oldest live ball is recycled when full, so rapid
+    // fire never refuses. Shots header stays at 9999 (HUD shows
+    // infinity); header[30] counts shots fired for host audio.
+    let slot: u64 = MAX_BALLS
+    let oldest: u64 = 0
+    let oldest_age: f32 = -1.0
+    for i in 0..MAX_BALLS {
+        if s.balls[i * BALL_STRIDE + 6] <= 0.0 {
+            slot = i
+            break
+        }
+        if s.balls[i * BALL_STRIDE + 7] > oldest_age {
+            oldest_age = s.balls[i * BALL_STRIDE + 7]
+            oldest = i
+        }
+    }
+    if slot >= MAX_BALLS {
+        slot = oldest
+    }
+    s.header[30] += 1.0
+    s.header[29] = 0.0
+    s.header[7] = 1.0
+    s.header[14] = 1.0
+    s.header[8] = clampf(s.header[8] + 0.20, 0.0, 0.5)
+    let dir: [f32; 3] = [0.0, 0.0, 0.0]
+    aim_dir(s.header[1], s.header[2], mut dir)
+    let power = s.header[3]
+    let o = slot * BALL_STRIDE
+    s.balls[o + 0] = CANNON_X + dir[0] * 2.6
+    s.balls[o + 1] = PIVOT_Y + dir[1] * 2.6
+    s.balls[o + 2] = dir[2] * 2.6
+    s.balls[o + 3] = dir[0] * power
+    s.balls[o + 4] = dir[1] * power
+    s.balls[o + 5] = dir[2] * power
+    s.balls[o + 6] = 1.0
+    s.balls[o + 7] = 0.0
+    s.balls[o + 8] = s.header[12]
+    // 0016: heavy ball retired; only standard + explosive exist.
+    s.balls[o + 9] = if s.header[12] > 1.5 { 16.0 } else { BALL_MASS }
+    // Muzzle smoke + sparks + dust ring
+    burst(mut s, s.balls[o + 0], s.balls[o + 1], s.balls[o + 2], 42, 2.2, 1.9, 0.52, 0.50, 0.48, 0.45, 0.9, -0.30)
+    burst(mut s, s.balls[o + 0], s.balls[o + 1], s.balls[o + 2], 28, 8.0, 0.4, 0.13, 1.0, 0.68, 0.24, 0.0, 0.65)
+    burst(mut s, CANNON_X, 0.4, 0.0, 14, 2.4, 1.5, 0.55, 0.50, 0.46, 0.40, 0.45, -0.16)
+}
+
+fn weld_hardness(kind: f32) -> f32 {
+    if kind == WELD_PUTTY { 6.0 } else if kind == WELD_NAIL { 8.5 } else if kind == WELD_MORTAR { 11.5 } else if kind == WELD_JOINERY { 13.5 } else if kind == WELD_FOOTING { 14.5 } else { 16.5 }
+}
+
+fn explode(mut s: State, bx: f32, by: f32, bz: f32, strength: f32) {
+    // x10 explosion (0014) at strength 1.0 = explosive ball: blast
+    // radius 8.4, impulse coefficient 48, welds cut by blast
+    // pressure vs hardness, glass/drywall/tile destroyed in the
+    // core, other barrels chain with distance fuse delays.
+    // 0016: barrels detonate at strength 0.5 — half the blast
+    // ENERGY. Impulse scales sqrt(strength) (KE ~ v^2), radius
+    // scales ~strength^(1/3) (volume), weld-cut/material/chain
+    // pressure thresholds scale 1/strength. Anton: barrels were
+    // chain-clearing whole structures (72-96% from one barrel);
+    // the premium explosive ball keeps full strength.
+    // Visual: a growing spherical blast — fire particles on a
+    // sphere shell expanding outward, cooling core, smoke column,
+    // sparks, debris, ground dust ring, fast shockwave ring.
+    // Warm colours only, never a white splash.
+    let vscale = sqrtf(strength)
+    let radius = 8.4 * (0.68 + 0.32 * strength)
+    s.header[8] = clampf(s.header[8] + 0.65 * (0.55 + 0.45 * strength), 0.0, 0.95)
+    s.header[11] = 0.32 * (0.6 + 0.4 * strength)
+    spawn_ring(mut s, bx, by - 0.4, bz, 0.0)
+    // Flash: fast, short, warm (never white).
+    burst(mut s, bx, by, bz, (70.0 * (0.55 + 0.45 * strength)).to_u64(), 20.0 * (0.8 + 0.2 * strength), 0.30, 1.6, 1.0, 0.70, 0.32, 1.0, 0.85)
+    // Spherical blast shell: uniform directions, near-equal speed,
+    // so the fire front reads as a growing sphere before drag and
+    // buoyancy billow it into a mushroom.
+    for i in 0..(520.0 * (0.55 + 0.45 * strength)).to_u64() {
+        let a = rand_range(mut s, 0.0, 6.28318)
+        let e = rand_range(mut s, -1.0, 1.0)
+        let sp = rand_range(mut s, 15.0, 21.0) * (0.8 + 0.2 * strength)
+        let horiz = sqrtf(clampf(1.0 - e * e, 0.0, 1.0))
+        let dx = cosf(a) * horiz
+        let dz = sinf(a) * horiz
+        spawn_particle(mut s, bx + dx * 0.35, by + e * 0.35, bz + dz * 0.35,
+            dx * sp, e * sp + 1.6, dz * sp,
+            rand_range(mut s, 0.55, 0.95), rand_range(mut s, 1.1, 1.9), 1.0, 0.55, 0.18, 1.8)
+    }
+    // Fireball core.
+    for i in 0..(300.0 * (0.55 + 0.45 * strength)).to_u64() {
+        let a = rand_range(mut s, 0.0, 6.28318)
+        let e = rand_range(mut s, -0.85, 1.0)
+        let sp = rand_range(mut s, 2.0, 9.0)
+        let horiz = sqrtf(clampf(1.0 - e * e, 0.0, 1.0))
+        spawn_particle(mut s, bx + rand_range(mut s, -0.4, 0.4), by + rand_range(mut s, -0.4, 0.6), bz + rand_range(mut s, -0.4, 0.4),
+            cosf(a) * horiz * sp, e * sp * 0.8 + 3.0, sinf(a) * horiz * sp,
+            rand_range(mut s, 0.8, 1.5), rand_range(mut s, 1.2, 2.2), 1.0, 0.55, 0.18, 1.8)
+    }
+    // Rising smoke column.
+    for i in 0..(150.0 * (0.6 + 0.4 * strength)).to_u64() {
+        spawn_particle(mut s, bx + rand_range(mut s, -0.8, 0.8), by + rand_range(mut s, -0.2, 1.0), bz + rand_range(mut s, -0.8, 0.8),
+            rand_range(mut s, -1.1, 1.1), rand_range(mut s, 3.6, 6.8), rand_range(mut s, -1.1, 1.1),
+            rand_range(mut s, 3.0, 5.2), rand_range(mut s, 1.3, 2.3), 0.17, 0.16, 0.15, -0.46)
+    }
+    // Ballistic sparks + debris chunks (alpha 1.0 = heavy gravity).
+    burst(mut s, bx, by, bz, (180.0 * (0.55 + 0.45 * strength)).to_u64(), 26.0 * (0.8 + 0.2 * strength), 0.9, 0.10, 1.0, 0.80, 0.38, 3.0, 0.85)
+    burst(mut s, bx, by, bz, (100.0 * (0.55 + 0.45 * strength)).to_u64(), 15.0 * (0.8 + 0.2 * strength), 1.9, 0.19, 0.32, 0.24, 0.18, 5.5, 1.0)
+    // Ground dust ring rolling outward.
+    for i in 0..(110.0 * (0.6 + 0.4 * strength)).to_u64() {
+        let a = i.to_f32() / 110.0 * 6.28318 + rand_range(mut s, -0.04, 0.04)
+        let sp = rand_range(mut s, 5.0, 10.0) * (0.8 + 0.2 * strength)
+        spawn_particle(mut s, bx + cosf(a) * 1.2, 0.45, bz + sinf(a) * 1.2,
+            cosf(a) * sp, rand_range(mut s, 0.3, 1.1), sinf(a) * sp,
+            rand_range(mut s, 1.6, 2.8), rand_range(mut s, 0.7, 1.3), 0.52, 0.46, 0.38, -0.30)
+    }
+    // Blast pressure cuts welds by hardness (weakest kinds furthest).
+    let nb = s.header[19].to_u64()
+    for bi in 0..nb {
+        let bo = bi * BOND_STRIDE
+        if s.bonds[bo + 6] > 0.0 {
+            let a = s.bonds[bo + 0].to_u64()
+            let b = s.bonds[bo + 1].to_u64()
+            let oa = a * BODY_STRIDE
+            let ob = b * BODY_STRIDE
+            let mx = (s.bodies[oa + 0] + s.bodies[ob + 0]) * 0.5 - bx
+            let my = (s.bodies[oa + 1] + s.bodies[ob + 1]) * 0.5 - by
+            let mz = (s.bodies[oa + 2] + s.bodies[ob + 2]) * 0.5 - bz
+            let d = sqrtf(mx * mx + my * my + mz * mz)
+            if d < radius {
+                let fall = 1.0 - d / radius
+                if fall > weld_hardness(s.bonds[bo + 7]) / (22.0 * (0.7 + 0.3 * strength)) {
+                    s.bonds[bo + 6] = 0.0
+                    wake(mut s, a)
+                    wake(mut s, b)
+                }
+            }
+        }
+    }
+    for i in 0..MAX_BODIES {
+        let o = i * BODY_STRIDE
+        if s.bodies[o + 16] > 0.0 {
+            let dx = s.bodies[o + 0] - bx
+            let dy = s.bodies[o + 1] - by
+            let dz = s.bodies[o + 2] - bz
+            let d = sqrtf(dx * dx + dy * dy + dz * dz)
+            if d < radius && d > 0.001 {
+                let fall = 1.0 - d / radius
+                let impulse = 48.0 * vscale * fall * sqrtf(fall) / s.bodies[o + 14]
+                s.bodies[o + 3] += dx / d * impulse
+                s.bodies[o + 4] += (dy / d * 0.7 + 0.55) * impulse
+                s.bodies[o + 5] += dz / d * impulse
+                s.bodies[o + 10] += rand_range(mut s, -6.0, 6.0) * fall * vscale
+                s.bodies[o + 11] += rand_range(mut s, -6.0, 6.0) * fall * vscale
+                s.bodies[o + 12] += rand_range(mut s, -6.0, 6.0) * fall * vscale
+                s.bodies[o + 19] = 0.35
+                wake(mut s, i)
+                if s.bodies[o + 13] == KIND_BARREL && s.bodies[o + 18] <= 0.0 && fall > 0.45 / (0.8 + 0.2 * strength) {
+                    // Chain reaction: fuse grows with distance.
+                    s.bodies[o + 18] = 0.06 + 0.30 * (d / radius)
+                }
+                if is_glass(s.bodies[o + 13]) && fall > 0.18 / (0.75 + 0.25 * strength) {
+                    shatter(mut s, i)
+                } else if (s.bodies[o + 13] == KIND_DRYWALL || is_tile(s.bodies[o + 13])) && fall > 0.52 / (0.75 + 0.25 * strength) {
+                    clear_body(mut s, i, points_for(s.bodies[o + 13]))
+                } else if (s.bodies[o + 13] == KIND_TRIM || s.bodies[o + 13] == KIND_SHUTTER) && fall > 0.68 / (0.75 + 0.25 * strength) {
+                    clear_body(mut s, i, points_for(s.bodies[o + 13]))
+                }
+            }
+        }
+    }
+}
+
+fn shatter(mut s: State, idx: u64) {
+    let o = idx * BODY_STRIDE
+    if s.bodies[o + 16] <= 0.0 {
+        return
+    }
+    burst(mut s, s.bodies[o + 0], s.bodies[o + 1], s.bodies[o + 2], 24, 3.4, 0.7, 0.13, 0.58, 0.72, 0.80, 0.6, 0.38)
+    clear_body(mut s, idx, 80.0)
+}
+
+fn combo_multiplier(count: f32) -> f32 {
+    // +5% per chained destruction inside the combo window, cap x3.
+    clampf(1.0 + clampf(count - 1.0, 0.0, 40.0) * 0.05, 1.0, 3.0)
+}
+
+fn mark_destroyed(mut s: State, idx: u64) {
+    let o = idx * BODY_STRIDE
+    if s.bodies[o + 31] <= 0.0 {
+        s.bodies[o + 31] = 1.0
+        // Combo chain (0013): destruction within 2.5 s of the last
+        // one extends the chain and multiplies points. Suppressed
+        // during arming by the callers' bookkeeping gate.
+        if s.header[20] <= 0.0 {
+            if s.header[27] > 0.0 {
+                s.header[26] += 1.0
+            } else {
+                s.header[26] = 1.0
+            }
+            s.header[27] = 2.5
+        }
+        let mult = combo_multiplier(s.header[26])
+        s.header[5] += points_for(s.bodies[o + 13]) * mult
+        s.header[6] -= 1.0
+        s.header[17] += 1.0
+    }
+}
+
+fn clear_body(mut s: State, idx: u64, points: f32) {
+    let o = idx * BODY_STRIDE
+    if s.bodies[o + 16] > 0.0 {
+        mark_destroyed(mut s, idx)
+    }
+    s.bodies[o + 16] = 0.0
+}
+
+fn points_for(kind: f32) -> f32 {
+    // Rebalanced 0013: value by rarity/effort, before combo.
+    if kind == KIND_BARREL { 500.0 }
+    else if kind == KIND_LAMP_HEAD { 150.0 }
+    else if kind == KIND_LAMP_POST { 100.0 }
+    else if kind == KIND_LAMP_CAP { 75.0 }
+    else if kind == KIND_DOOR { 150.0 }
+    else if kind == KIND_METAL { 120.0 }
+    else if kind == KIND_GARAGE { 100.0 }
+    else if kind == KIND_FABRIC { 80.0 }
+    else if is_glass(kind) { 75.0 }
+    else if kind == KIND_STONE { 60.0 }
+    else if kind == KIND_SHUTTER { 60.0 }
+    else if is_tile(kind) { 50.0 }
+    else if kind == KIND_WOOD { 50.0 }
+    else if is_block(kind) { 40.0 }
+    else if kind == KIND_DRYWALL { 40.0 }
+    else if kind == KIND_TRIM { 20.0 }
+    else { 35.0 }
+}

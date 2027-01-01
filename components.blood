@@ -1,0 +1,217 @@
+// Canon Blood — Reusable structure builder components (lamp, crates, walls, towers, warehouse, container, gantry, tank).
+// Module split 0017 (see REFACTOR-PLAN.md). Same namespace:
+// sibling files share private helpers by short name.
+
+namespace canon_blood
+
+// ------------------------------------------------------------------
+// Level 1: Florida CBS house (terracotta roof). Returns body count.
+// ------------------------------------------------------------------
+
+// One destructible lamp post (0013): base + 3 post segments +
+// shattering lantern head + cap, weak rivet/putty welds between
+// segments so a clip topples it in pieces. Counts toward
+// destruction % and score like any other body.
+fn build_lamp(mut s: State, n0: u64, x: f32, z: f32, ground_y: f32, height: f32) -> u64 {
+    let n = n0
+    add_body(mut s, n, KIND_LAMP_POST, x, ground_y + 0.12, z, 2.2, 0.24, 0.12, 0.24)
+    n += 1
+    let seg_h = (height - 0.85) / 3.0
+    for seg in 0..3 {
+        let y = ground_y + 0.24 + seg_h * (seg.to_f32() + 0.5)
+        add_body(mut s, n, KIND_LAMP_POST, x, y, z, 1.1, 0.075, seg_h * 0.52, 0.075)
+        n += 1
+    }
+    add_body(mut s, n, KIND_LAMP_HEAD, x, ground_y + height - 0.42, z, 0.7, 0.22, 0.27, 0.22)
+    n += 1
+    add_body(mut s, n, KIND_LAMP_CAP, x, ground_y + height - 0.02, z, 0.9, 0.38, 0.17, 0.38)
+    n += 1
+    n
+}
+
+
+// ------------------------------------------------------------------
+// Campaign structures (0015). Authored from the same body kinds as
+// the houses; size/materials/barrels scale with level number.
+// Slab top y=0.35, structures live in x[3.5,13], z[-6,6].
+// ------------------------------------------------------------------
+
+fn cbox(mut s: State, n: u64, kind: f32, x: f32, y: f32, z: f32, mass: f32, hx: f32, hy: f32, hz: f32) -> u64 {
+    if n >= MAX_BODIES { return n }
+    add_body(mut s, n, kind, x, y, z, mass, hx, hy, hz)
+    n + 1
+}
+
+fn crate_stack(mut s: State, n0: u64, cx: f32, cz: f32, cols: u64, rows: u64, glass_top: bool) -> u64 {
+    let n = n0
+    for row in 0..rows {
+        for col in 0..cols {
+            let kind = if glass_top && row + 1 == rows { KIND_GLASS } else { KIND_WOOD }
+            let mass = if kind == KIND_GLASS { 0.7 } else { 1.3 }
+            n = cbox(mut s, n, kind, cx, 0.35 + 0.47 + row.to_f32() * 0.94,
+                cz + (col.to_f32() - (cols.to_f32() - 1.0) * 0.5) * 0.96, mass, 0.46, 0.46, 0.46)
+        }
+    }
+    n
+}
+
+// Block wall along z at fixed x. Gap (door/gate) for rows < gap_rows
+// where z in [gap_lo, gap_hi]; pass gap_lo=999 for no gap.
+fn wall_z(mut s: State, n0: u64, x: f32, z0: f32, z1: f32, rows: u64, kind: f32, gap_lo: f32, gap_hi: f32, gap_rows: u64) -> u64 {
+    let n = n0
+    let cols = ((z1 - z0) / 1.0).to_u64()
+    for row in 0..rows {
+        let y = 0.35 + 0.21 + row.to_f32() * 0.42
+        for col in 0..cols {
+            let z = z0 + 0.5 + col.to_f32() * 1.0
+            if row < gap_rows && z > gap_lo && z < gap_hi { continue }
+            n = cbox(mut s, n, kind, x, y, z, 2.6, 0.17, 0.21, 0.49)
+        }
+    }
+    n
+}
+
+fn wall_x(mut s: State, n0: u64, z: f32, x0: f32, x1: f32, rows: u64, kind: f32) -> u64 {
+    let n = n0
+    let cols = ((x1 - x0) / 1.0).to_u64()
+    for row in 0..rows {
+        let y = 0.35 + 0.21 + row.to_f32() * 0.42
+        for col in 0..cols {
+            let x = x0 + 0.5 + col.to_f32() * 1.0
+            n = cbox(mut s, n, kind, x, y, z, 2.6, 0.49, 0.21, 0.17)
+        }
+    }
+    n
+}
+
+// Hollow block tower with a plank/tile roof cap.
+fn tower(mut s: State, n0: u64, cx: f32, cz: f32, half: f32, rows: u64, kind: f32, roof_kind: f32) -> u64 {
+    let n = n0
+    n = wall_z(mut s, n, cx - half, cz - half, cz + half, rows, kind, 999.0, 1000.0, 0)
+    n = wall_z(mut s, n, cx + half, cz - half, cz + half, rows, kind, 999.0, 1000.0, 0)
+    n = wall_x(mut s, n, cz - half, cx - half, cx + half, rows, kind)
+    n = wall_x(mut s, n, cz + half, cx - half, cx + half, rows, kind)
+    let top_y = 0.35 + rows.to_f32() * 0.42
+    let planks = (half * 2.0 / 0.9).to_u64()
+    for i in 0..planks {
+        let x = cx - half + 0.45 + i.to_f32() * 0.9
+        n = cbox(mut s, n, roof_kind, x, top_y + 0.09, cz, 1.1, 0.44, 0.08, half + 0.25)
+    }
+    n
+}
+
+fn barrel_at(mut s: State, n: u64, x: f32, z: f32) -> u64 {
+    cbox(mut s, n, KIND_BARREL, x, 0.35 + 0.55, z, 2.4, 0.34, 0.55, 0.34)
+}
+
+fn glass_wall(mut s: State, n0: u64, x: f32, z0: f32, z1: f32, rows: u64) -> u64 {
+    let n = n0
+    let cols = ((z1 - z0) / 1.1).to_u64()
+    for col in 0..cols {
+        let z = z0 + 0.55 + col.to_f32() * 1.1
+        n = cbox(mut s, n, KIND_WOOD, x, 0.35 + rows.to_f32() * 0.55, z - 0.55, 0.8, 0.07, rows.to_f32() * 0.55, 0.07)
+        for row in 0..rows {
+            n = cbox(mut s, n, KIND_GLASS, x, 0.35 + 0.55 + row.to_f32() * 1.1, z, 0.6, 0.05, 0.53, 0.53)
+        }
+    }
+    n
+}
+
+
+// ------------------------------------------------------------------
+// Chapters 2-3 (0016): desert frontier + industrial port scenes.
+// Parametric compositions from the same builders/kinds as chapter 1;
+// scene identity comes from structure styles here plus palette and
+// scenery in build_packet (adobe/sand/cacti/mesas vs concrete/
+// containers/cranes). Sizes scale with local index inside a chapter.
+// ------------------------------------------------------------------
+
+// Four walls + flat plank roof + front gate gap. cx/cz centre,
+// hx/hz half extents, rows of 0.42 m courses.
+fn warehouse(mut s: State, n0: u64, cx: f32, cz: f32, hx: f32, hz: f32, rows: u64, kind: f32, roof_kind: f32) -> u64 {
+    let n = n0
+    n = wall_z(mut s, n, cx - hx, cz - hz, cz + hz, rows, kind, cz - 0.6, cz + 0.6, rows * 2 / 3)
+    n = wall_z(mut s, n, cx + hx, cz - hz, cz + hz, rows, kind, 999.0, 1000.0, 0)
+    n = wall_x(mut s, n, cz - hz, cx - hx, cx + hx, rows, kind)
+    n = wall_x(mut s, n, cz + hz, cx - hx, cx + hx, rows, kind)
+    let top_y = 0.35 + rows.to_f32() * 0.42
+    let planks = (hx * 2.0 / 0.9).to_u64()
+    for i in 0..planks {
+        n = cbox(mut s, n, roof_kind, cx - hx + 0.45 + i.to_f32() * 0.9, top_y + 0.09, cz, 1.2, 0.44, 0.08, hz + 0.25)
+    }
+    n
+}
+
+// Small house/store: warehouse shell + porch posts + crates inside.
+fn store_house(mut s: State, n0: u64, cx: f32, cz: f32, hx: f32, hz: f32, rows: u64, kind: f32, roof_kind: f32) -> u64 {
+    let n = warehouse(mut s, n0, cx, cz, hx, hz, rows, kind, roof_kind)
+    // Porch: two posts + awning slab in front (cannon side).
+    let top_y = 0.35 + rows.to_f32() * 0.42
+    n = cbox(mut s, n, KIND_WOOD, cx - hx - 0.9, 0.35 + top_y * 0.32, cz - hz + 0.3, 0.8, 0.09, top_y * 0.32, 0.09)
+    n = cbox(mut s, n, KIND_WOOD, cx - hx - 0.9, 0.35 + top_y * 0.32, cz + hz - 0.3, 0.8, 0.09, top_y * 0.32, 0.09)
+    n = cbox(mut s, n, roof_kind, cx - hx - 0.45, 0.35 + top_y * 0.66, cz, 1.0, 0.55, 0.07, hz)
+    n = crate_stack(mut s, n, cx + hx * 0.4, cz, 2, 2, false)
+    n
+}
+
+// Stacked shipping containers (big metal boxes) + crates between.
+fn container_stack(mut s: State, n0: u64, cx: f32, cz: f32, cols: u64, levels: u64, kind: f32) -> u64 {
+    let n = n0
+    for lv in 0..levels {
+        for col in 0..cols {
+            let z = cz + (col.to_f32() - (cols.to_f32() - 1.0) * 0.5) * 1.35
+            let xoff = if lv % 2 == 1 { 0.35 } else { 0.0 }
+            n = cbox(mut s, n, kind, cx + xoff, 0.35 + 0.62 + lv.to_f32() * 1.24, z, 3.4, 1.25, 0.60, 0.62)
+        }
+    }
+    n
+}
+
+// Timber/metal headframe or crane: 4 legs, top beams, hanging crate.
+fn gantry(mut s: State, n0: u64, cx: f32, cz: f32, half: f32, height: f32, kind: f32) -> u64 {
+    let n = n0
+    for sx in 0..2 {
+        for sz in 0..2 {
+            let x = cx + if sx == 0 { -half } else { half }
+            let z = cz + if sz == 0 { -half } else { half }
+            n = cbox(mut s, n, kind, x, 0.35 + height * 0.5, z, 1.4, 0.11, height * 0.5, 0.11)
+        }
+    }
+    let top_y = 0.35 + height
+    n = cbox(mut s, n, kind, cx, top_y + 0.12, cz - half, 1.6, half + 0.5, 0.12, 0.12)
+    n = cbox(mut s, n, kind, cx, top_y + 0.12, cz + half, 1.6, half + 0.5, 0.12, 0.12)
+    n = cbox(mut s, n, kind, cx - half, top_y + 0.12, cz, 1.6, 0.12, 0.12, half + 0.5)
+    n = cbox(mut s, n, kind, cx + half, top_y + 0.12, cz, 1.6, 0.12, 0.12, half + 0.5)
+    // Cross beam toward the cannon + hanging crate load.
+    n = cbox(mut s, n, kind, cx - half - 1.2, top_y + 0.12, cz, 1.8, 1.7, 0.12, 0.14)
+    n = cbox(mut s, n, KIND_WOOD, cx - half - 2.2, top_y - 0.75, cz, 2.0, 0.55, 0.55, 0.55)
+    n = cbox(mut s, n, KIND_METAL, cx - half - 2.2, top_y - 0.12, cz, 0.5, 0.05, 0.18, 0.05)
+    n
+}
+
+// Water tower / tank on legs: leg posts, tank ring of metal boxes,
+// plank roof. Tank bodies are boxes (physics is OBB-only).
+fn tank_tower(mut s: State, n0: u64, cx: f32, cz: f32, leg_h: f32, tank_r: f32) -> u64 {
+    let n = n0
+    for sx in 0..2 {
+        for sz in 0..2 {
+            let x = cx + if sx == 0 { -tank_r * 0.8 } else { tank_r * 0.8 }
+            let z = cz + if sz == 0 { -tank_r * 0.8 } else { tank_r * 0.8 }
+            n = cbox(mut s, n, KIND_WOOD, x, 0.35 + leg_h * 0.5, z, 1.2, 0.10, leg_h * 0.5, 0.10)
+        }
+    }
+    let tank_y = 0.35 + leg_h
+    for ring in 0..3 {
+        let y = tank_y + 0.45 + ring.to_f32() * 0.9
+        for i in 0..8 {
+            let a = i.to_f32() * 0.7854
+            n = cbox(mut s, n, KIND_METAL, cx + cosf(a) * tank_r, y, cz + sinf(a) * tank_r, 1.6, 0.42, 0.44, 0.42)
+        }
+        n = cbox(mut s, n, KIND_WOOD, cx, y - 0.44, cz, 1.4, tank_r, 0.06, tank_r)
+        n = cbox(mut s, n, KIND_METAL, cx, y, cz, 2.2, tank_r * 0.72, 0.44, tank_r * 0.72)
+    }
+    for i in 0..4 {
+        n = cbox(mut s, n, KIND_TILE, cx - tank_r + 0.4 + i.to_f32() * (tank_r * 0.55), tank_y + 2.85, cz, 1.0, tank_r * 0.3, 0.07, tank_r + 0.3)
+    }
+    n
+}

@@ -1,0 +1,649 @@
+// Canon Blood — The two authored Florida houses (campaign 9/10, bonus 101/102).
+// Module split 0017 (see REFACTOR-PLAN.md). Same namespace:
+// sibling files share private helpers by short name.
+
+namespace canon_blood
+
+fn build_level1(mut s: State) -> u64 {
+    // --------------------------------------------------------------
+    // Florida CBS house: concrete-block walls with stucco paint,
+    // concrete-tile gable roof on wood trusses, stud/drywall interior
+    // partition, doors, windows, garage, porch, furniture. Every
+    // block/tile/stud is an individual rigid body (~430 bodies).
+    // Front wall x=4.5 faces the cannon; slab top y=0.35.
+    // --------------------------------------------------------------
+    let n: u64 = 0
+    let slab: f32 = 0.35
+    let wall_top: f32 = slab + 3.36
+    // Walls: 8 rows of blocks (1.0 long, 0.42 high, 0.34 deep),
+    // staggered every other row. Openings skip blocks.
+    for row in 0..8 {
+        let y = slab + 0.21 + row.to_f32() * 0.42
+        let stagger = 0.0
+        // Front wall (x=4.5): garage z[-4.7,-2.0] rows0-5, door
+        // z[1.25,2.35] rows0-5, window z[3.1,4.5] rows3-6
+        for col in 0..10 {
+            let z = -4.5 + col.to_f32() * 1.0 + stagger
+            if z > 5.0 { continue }
+            let in_garage = z > -4.9 && z < -1.8 && row < 6
+            let in_door = z > 1.1 && z < 2.5 && row < 6
+            let in_win = z > 3.0 && z < 4.6 && row >= 3 && row < 7
+            if !in_garage && !in_door && !in_win {
+                add_body(mut s, n, KIND_BLOCK, 4.5, y, z, 2.6, 0.17, 0.21, 0.49)
+                n += 1
+            }
+        }
+        // Back wall (x=12): sliding door z[-1,1] rows0-5, windows
+        // z[-4.2,-2.8] and [2.8,4.2] rows3-6
+        for col in 0..10 {
+            let z = -4.5 + col.to_f32() * 1.0 + stagger
+            if z > 5.0 { continue }
+            let in_slide = z > -1.2 && z < 1.2 && row < 6
+            let in_win = ((z > -4.4 && z < -2.6) || (z > 2.6 && z < 4.4)) && row >= 3 && row < 7
+            if !in_slide && !in_win {
+                add_body(mut s, n, KIND_BLOCK, 12.0, y, z, 2.6, 0.17, 0.21, 0.49)
+                n += 1
+            }
+        }
+        // Side walls (z=+-5): window x[7,8.6] rows3-6
+        for side in 0..2 {
+            let wz = if side == 0 { -5.0 } else { 5.0 }
+            for col in 0..8 {
+                let x = 5.0 + col.to_f32() * 1.0 + stagger
+                if x > 12.0 { continue }
+                let in_win = x > 6.9 && x < 8.7 && row >= 3 && row < 7
+                if !in_win {
+                    add_body(mut s, n, KIND_BLOCK, x, y, wz, 2.6, 0.49, 0.21, 0.17)
+                    n += 1
+                }
+            }
+        }
+    }
+    // Gable ends (z=+-5): shrinking block rows up to the ridge
+    for side in 0..2 {
+        let wz = if side == 0 { -5.0 } else { 5.0 }
+        for grow in 0..5 {
+            let y = wall_top + 0.21 + grow.to_f32() * 0.42
+            let span = 3.85 - grow.to_f32() * 0.82
+            let cols = 8 - grow
+            for col in 0..cols {
+                let x = 8.25 - span + (col.to_f32() + 0.5) * (2.0 * span / cols.to_f32())
+                add_body(mut s, n, KIND_BLOCK, x, y, wz, 2.7, span / cols.to_f32() - 0.02, 0.21, 0.17)
+                n += 1
+            }
+        }
+    }
+    // Roof: concrete tile strips on two slopes (front/back), ridge
+    // along x at x=8.25. Slope angle atan(2.25/4.35) ~ 27.4 degrees.
+    let roof_ang: f32 = 0.478
+    for slope in 0..2 {
+        let sgn = if slope == 0 { -1.0 } else { 1.0 }
+        // front slope faces -x: tiles tilt about z by -ang; back +ang
+        let qz = sinf(sgn * roof_ang / 2.0)
+        let qw = cosf(roof_ang / 2.0)
+        for trow in 0..8 {
+            let f = trow.to_f32() / 7.0
+            let x = 8.25 + sgn * (0.32 + f * 3.98)
+            let y = 6.06 - f * 2.02
+            for seg in 0..8 {
+                let z = -4.72 + seg.to_f32() * 1.35
+                add_body_rot(mut s, n, KIND_TILE, x, y, z, 2.0, 0.40, 0.06, 0.66, 0.0, 0.0, qz, qw)
+                n += 1
+            }
+        }
+    }
+    // Ridge caps
+    for seg in 0..8 {
+        let z = -4.72 + seg.to_f32() * 1.35
+        add_body(mut s, n, KIND_TILE, 8.25, 6.18, z, 1.2, 0.3, 0.12, 0.66)
+        n += 1
+    }
+    // Wood trusses: ceiling joists + sloped rafters every 2.5 in z
+    for ti in 0..5 {
+        let z = -5.0 + ti.to_f32() * 2.5
+        add_body(mut s, n, KIND_WOOD, 8.25, wall_top + 0.14, z, 1.8, 3.7, 0.11, 0.09)
+        n += 1
+        for slope in 0..2 {
+            let sgn = if slope == 0 { -1.0 } else { 1.0 }
+            let qz = sinf(sgn * roof_ang / 2.0)
+            let qw = cosf(roof_ang / 2.0)
+            add_body_rot(mut s, n, KIND_WOOD, 8.25 + sgn * 2.05, 4.76, z, 1.4, 2.25, 0.09, 0.08, 0.0, 0.0, qz, qw)
+            n += 1
+        }
+    }
+    // Interior partition (z=0.6): wood studs + drywall panels,
+    // doorway gap x[6.2,7.2]
+    for si in 0..12 {
+        let x = 4.9 + si.to_f32() * 0.62
+        if x > 6.1 && x < 7.3 { continue }
+        add_body(mut s, n, KIND_WOOD, x, slab + 1.68, 0.6, 0.5, 0.06, 1.68, 0.06)
+        n += 1
+    }
+    for pi in 0..4 {
+        let x = 5.6 + pi.to_f32() * 1.85
+        if pi == 1 { continue }
+        add_body(mut s, n, KIND_DRYWALL, x, slab + 1.68, 0.6, 1.1, 0.9, 1.68, 0.045)
+        n += 1
+    }
+    // Windows: glass panes + frames (front, back, sides)
+    // front window
+    add_body(mut s, n, KIND_GLASS, 4.5, slab + 2.1, 3.8, 0.8, 0.05, 0.82, 0.68)
+    n += 1
+    add_body(mut s, n, KIND_WOOD, 4.5, slab + 2.98, 3.8, 0.5, 0.1, 0.07, 0.78)
+    n += 1
+    add_body(mut s, n, KIND_WOOD, 4.5, slab + 1.22, 3.8, 0.5, 0.1, 0.07, 0.78)
+    n += 1
+    // back windows + sliding door glass
+    for wi in 0..2 {
+        let wz = if wi == 0 { -3.5 } else { 3.5 }
+        add_body(mut s, n, KIND_GLASS, 12.0, slab + 2.1, wz, 0.8, 0.05, 0.82, 0.68)
+        n += 1
+        add_body(mut s, n, KIND_WOOD, 12.0, slab + 2.98, wz, 0.5, 0.1, 0.07, 0.78)
+        n += 1
+    }
+    add_body(mut s, n, KIND_GLASS, 12.0, slab + 1.26, -0.5, 0.9, 0.05, 1.26, 0.48)
+    n += 1
+    add_body(mut s, n, KIND_GLASS, 12.0, slab + 1.26, 0.5, 0.9, 0.05, 1.26, 0.48)
+    n += 1
+    // side windows
+    for side in 0..2 {
+        let wz = if side == 0 { -5.0 } else { 5.0 }
+        add_body(mut s, n, KIND_GLASS, 7.8, slab + 2.1, wz, 0.8, 0.68, 0.82, 0.05)
+        n += 1
+        add_body(mut s, n, KIND_WOOD, 7.8, slab + 2.98, wz, 0.5, 0.78, 0.07, 0.1)
+        n += 1
+    }
+    // Front door + garage door panels (4 horizontal sections)
+    add_body(mut s, n, KIND_WOOD, 4.5, slab + 1.26, 1.8, 1.6, 0.07, 1.26, 0.52)
+    n += 1
+    for gi in 0..4 {
+        add_body(mut s, n, KIND_METAL, 4.5, slab + 0.32 + gi.to_f32() * 0.64, -3.35, 2.4, 0.07, 0.31, 1.32)
+        n += 1
+    }
+    // Porch columns + porch roof tiles (front, over the door)
+    for ci in 0..2 {
+        let cz = if ci == 0 { 0.9 } else { 2.7 }
+        add_body(mut s, n, KIND_BLOCK, 3.3, slab + 1.35, cz, 2.6, 0.16, 1.35, 0.16)
+        n += 1
+    }
+    for seg in 0..3 {
+        let z = 0.65 + seg.to_f32() * 1.15
+        add_body_rot(mut s, n, KIND_TILE, 3.85, slab + 2.95, z, 1.3, 0.75, 0.07, 0.56, 0.0, 0.0, sinf(-0.22), cosf(0.22))
+        n += 1
+    }
+    // Furniture: sofa, dining table + chairs, TV stand + TV,
+    // kitchen counters + fridge, bed, wardrobe, washer
+    add_body(mut s, n, KIND_FABRIC, 6.2, slab + 0.45, 3.4, 2.2, 0.55, 0.45, 1.25)
+    n += 1
+    add_body(mut s, n, KIND_FABRIC, 5.75, slab + 0.95, 3.4, 2.0, 0.18, 0.55, 1.25)
+    n += 1
+    add_body(mut s, n, KIND_WOOD, 9.6, slab + 0.78, 3.2, 1.6, 0.95, 0.07, 0.6)
+    n += 1
+    for ci in 0..4 {
+        let cx = 9.0 + (ci % 2).to_f32() * 1.2
+        let cz = 2.35 + (ci / 2).to_f32() * 1.7
+        add_body(mut s, n, KIND_WOOD, cx, slab + 0.45, cz, 0.7, 0.24, 0.45, 0.24)
+        n += 1
+    }
+    add_body(mut s, n, KIND_WOOD, 11.5, slab + 0.4, 3.4, 1.8, 0.28, 0.4, 1.1)
+    n += 1
+    add_body(mut s, n, KIND_METAL, 11.55, slab + 1.35, 3.4, 1.2, 0.06, 0.55, 0.95)
+    n += 1
+    add_body(mut s, n, KIND_WOOD, 11.45, slab + 0.5, -3.6, 2.6, 0.4, 0.5, 1.9)
+    n += 1
+    add_body(mut s, n, KIND_METAL, 11.4, slab + 1.0, -1.35, 3.2, 0.42, 1.0, 0.45)
+    n += 1
+    add_body(mut s, n, KIND_FABRIC, 9.8, slab + 0.42, -3.4, 2.4, 1.05, 0.42, 0.85)
+    n += 1
+    add_body(mut s, n, KIND_WOOD, 11.45, slab + 1.15, -4.45, 2.8, 0.35, 1.15, 0.5)
+    n += 1
+    add_body(mut s, n, KIND_METAL, 5.3, slab + 0.55, -4.3, 2.6, 0.42, 0.55, 0.42)
+    n += 1
+    // Water heater + AC unit outside the back wall (Florida!)
+    add_body(mut s, n, KIND_METAL, 12.85, slab + 0.75, 4.2, 3.0, 0.42, 0.75, 0.42)
+    n += 1
+    // Propane tank + crates by the garage (explosive + wood)
+    add_body(mut s, n, KIND_BARREL, 3.6, slab + 0.75, -5.6, 1.3, 0.55, 0.75, 0.55)
+    n += 1
+    add_body(mut s, n, KIND_WOOD, 3.4, slab + 0.55, 5.6, 0.9, 0.55, 0.55, 0.55)
+    n += 1
+    add_body(mut s, n, KIND_WOOD, 3.4, slab + 1.65, 5.6, 0.9, 0.55, 0.55, 0.55)
+    n += 1
+    // Fascia boards + gutters along both eaves
+    for fi in 0..2 {
+        let fx = if fi == 0 { 3.95 } else { 12.55 }
+        add_body(mut s, n, KIND_WOOD, fx, 3.92, 0.0, 2.2, 0.07, 0.16, 5.35)
+        n += 1
+        add_body(mut s, n, KIND_METAL, fx + if fi == 0 { -0.14 } else { 0.14 }, 3.78, 0.0, 1.4, 0.09, 0.07, 5.35)
+        n += 1
+    }
+    // Window shutters (front + sides)
+    for si in 0..2 {
+        let sz = if si == 0 { 2.95 } else { 4.65 }
+        add_body(mut s, n, KIND_WOOD, 4.42, slab + 2.1, sz, 0.6, 0.04, 0.85, 0.22)
+        n += 1
+    }
+    // Garage door windows row
+    for gi in 0..3 {
+        add_body(mut s, n, KIND_GLASS, 4.42, slab + 2.28, -4.15 + gi.to_f32() * 0.85, 0.4, 0.04, 0.2, 0.32)
+        n += 1
+    }
+    // Car in the driveway (body, cabin, wheels)
+    add_body(mut s, n, KIND_METAL, 1.6, 0.78, -3.4, 9.0, 1.85, 0.42, 0.82)
+    n += 1
+    add_body(mut s, n, KIND_GLASS, 1.45, 1.42, -3.4, 3.5, 1.05, 0.36, 0.74)
+    n += 1
+    for wi in 0..4 {
+        let wx = 0.35 + (wi % 2).to_f32() * 2.5
+        let wz = -4.18 + (wi / 2).to_f32() * 1.56
+        add_body(mut s, n, KIND_METAL, wx, 0.38, wz, 1.6, 0.38, 0.38, 0.16)
+        n += 1
+    }
+    // Side fence panels
+    for fi in 0..4 {
+        add_body(mut s, n, KIND_WOOD, 6.0 + fi.to_f32() * 1.9, 0.95, 7.6, 1.8, 0.92, 0.95, 0.06)
+        n += 1
+    }
+    // Explosive barrels inside the house (0014): garage, living
+    // room, back room, entry hall. Free-standing (no welds, see
+    // reset), chain-detonate from blast/impact with fuse delays.
+    add_body(mut s, n, KIND_BARREL, 6.1, slab + 0.62, -3.55, 1.3, 0.42, 0.62, 0.42)
+    n += 1
+    add_body(mut s, n, KIND_BARREL, 8.15, slab + 0.62, 4.3, 1.3, 0.42, 0.62, 0.42)
+    n += 1
+    add_body(mut s, n, KIND_BARREL, 10.55, slab + 0.62, -2.15, 1.3, 0.42, 0.62, 0.42)
+    n += 1
+    add_body(mut s, n, KIND_BARREL, 5.55, slab + 0.62, 2.15, 1.3, 0.42, 0.62, 0.42)
+    n += 1
+    // Terrace lamp posts flanking the cannon (destructible, 0013;
+    // were scenery instances in build_packet).
+    n = build_lamp(mut s, n, CANNON_X + 0.6, -4.7, 0.22, 3.1)
+    n = build_lamp(mut s, n, CANNON_X + 0.6, 4.7, 0.22, 3.1)
+    n
+}
+
+// ------------------------------------------------------------------
+// Level 2: two-story light-gray stucco block house from Anton's photo.
+// Garage wing projects front-left (z<0), recessed coral entry door
+// centre, tall shuttered windows right (z>0), gray concrete-tile hip
+// roofs at two heights, paver driveway (scenery in build_packet).
+// Same footprint/width as Level 1: front garage x=3.6, main front
+// x=5.6, back x=12, z[-5,5]; 13 block rows, ridge y~7.35.
+// ------------------------------------------------------------------
+
+fn window_front(mut s: State, idx: u64, x: f32, y: f32, z: f32, hh: f32, hw: f32) -> u64 {
+    add_body(mut s, idx, KIND_GLASS_GRID, x, y, z, 0.8, 0.05, hh, hw)
+    add_body(mut s, idx + 1, KIND_TRIM, x - 0.03, y, z - hw - 0.08, 0.4, 0.09, hh + 0.08, 0.08)
+    add_body(mut s, idx + 2, KIND_TRIM, x - 0.03, y, z + hw + 0.08, 0.4, 0.09, hh + 0.08, 0.08)
+    add_body(mut s, idx + 3, KIND_TRIM, x - 0.03, y + hh + 0.08, z, 0.4, 0.09, 0.08, hw + 0.16)
+    idx + 4
+}
+
+fn window_side(mut s: State, idx: u64, x: f32, y: f32, z: f32, hh: f32, hw: f32) -> u64 {
+    add_body(mut s, idx, KIND_GLASS_GRID, x, y, z, 0.8, hw, hh, 0.05)
+    add_body(mut s, idx + 1, KIND_TRIM, x, y + hh + 0.08, z, 0.4, hw + 0.16, 0.08, 0.09)
+    idx + 2
+}
+
+fn build_level2(mut s: State) -> u64 {
+    let n: u64 = 0
+    let slab: f32 = 0.35
+    let wall_top: f32 = slab + 13.0 * 0.42
+    // ---- Main walls: 13 rows of gray stucco blocks ----
+    for row in 0..13 {
+        let y = slab + 0.21 + row.to_f32() * 0.42
+        // Front wall (x=5.6). Openings: garage overlap z<-1.2 rows<7,
+        // entry z[0,1.4] rows<6, right tall windows z[2.3,4.7]
+        // rows1-4 + 8-11, shutter band z[2.3,4.7] rows5-7, upper
+        // shutters z[0,1.9] rows9-11, upper window z[-1.1,0] rows9-11,
+        // small square window z[-3.9,-3.1] row10.
+        for col in 0..10 {
+            let z = -4.5 + col.to_f32() * 1.0
+            let in_garage = z < -1.2 && row < 7
+            let in_entry = z > -0.1 && z < 1.5 && row < 6
+            let in_tall = z > 2.2 && ((row >= 1 && row < 5) || (row >= 8 && row < 12))
+            let in_shut_band = z > 2.2 && row >= 5 && row < 8
+            let in_up_shut = z > -0.1 && z < 2.0 && row >= 9 && row < 12
+            let in_up_win = z > -1.2 && z < 0.0 && row >= 9 && row < 12
+            let in_small = z > -4.0 && z < -3.0 && row == 10
+            if !in_garage && !in_entry && !in_tall && !in_shut_band && !in_up_shut && !in_up_win && !in_small {
+                add_body(mut s, n, KIND_BLOCK_GRAY, 5.6, y, z, 2.6, 0.17, 0.21, 0.49)
+                n += 1
+            }
+        }
+        // Back wall (x=12): sliding door + windows both floors
+        for col in 0..10 {
+            let z = -4.5 + col.to_f32() * 1.0
+            let in_slide = z > -1.2 && z < 1.2 && row < 6
+            let in_win = (z > -4.0 && z < -3.0) || (z > 3.0 && z < 4.0)
+            let in_win_rows = in_win && ((row >= 2 && row < 5) || (row >= 8 && row < 11))
+            if !in_slide && !in_win_rows {
+                add_body(mut s, n, KIND_BLOCK_GRAY, 12.0, y, z, 2.6, 0.17, 0.21, 0.49)
+                n += 1
+            }
+        }
+        // Side walls (z=+-5), x from 6.5 to 11.5
+        for side in 0..2 {
+            let wz = if side == 0 { -5.0 } else { 5.0 }
+            for col in 0..6 {
+                let x = 6.5 + col.to_f32() * 1.0
+                let in_win = (x > 7.9 && x < 9.1) || (x > 9.9 && x < 11.1)
+                let in_win_rows = in_win && ((row >= 2 && row < 5) || (row >= 8 && row < 11))
+                if !in_win_rows {
+                    add_body(mut s, n, KIND_BLOCK_GRAY, x, y, wz, 2.6, 0.49, 0.21, 0.17)
+                    n += 1
+                }
+            }
+        }
+    }
+    // White trim band between floors + top cornice (front/back/sides)
+    add_body(mut s, n, KIND_TRIM, 5.52, slab + 2.94, 0.0, 1.6, 0.10, 0.09, 5.05)
+    n += 1
+    add_body(mut s, n, KIND_TRIM, 12.08, slab + 2.94, 0.0, 1.6, 0.10, 0.09, 5.05)
+    n += 1
+    for side in 0..2 {
+        let wz = if side == 0 { -5.08 } else { 5.08 }
+        add_body(mut s, n, KIND_TRIM, 8.8, slab + 2.94, wz, 1.6, 3.25, 0.09, 0.10)
+        n += 1
+        add_body(mut s, n, KIND_TRIM, 8.8, wall_top + 0.05, wz, 1.6, 3.25, 0.09, 0.10)
+        n += 1
+    }
+    add_body(mut s, n, KIND_TRIM, 5.52, wall_top + 0.05, 0.0, 1.6, 0.10, 0.09, 5.05)
+    n += 1
+    add_body(mut s, n, KIND_TRIM, 12.08, wall_top + 0.05, 0.0, 1.6, 0.10, 0.09, 5.05)
+    n += 1
+    // ---- Garage wing (front-left): pillars, header, side walls ----
+    for row in 0..7 {
+        let y = slab + 0.21 + row.to_f32() * 0.42
+        // Front pillars either side of the garage door + header rows
+        add_body(mut s, n, KIND_BLOCK_GRAY, 3.6, y, -4.82, 2.6, 0.17, 0.21, 0.24)
+        n += 1
+        add_body(mut s, n, KIND_BLOCK_GRAY, 3.6, y, -1.18, 2.6, 0.17, 0.21, 0.24)
+        n += 1
+        if row >= 6 {
+            for col in 0..4 {
+                let z = -4.32 + col.to_f32() * 0.88
+                add_body(mut s, n, KIND_BLOCK_GRAY, 3.6, y, z, 2.6, 0.17, 0.21, 0.43)
+                n += 1
+            }
+        }
+        // Wing side walls
+        for col in 0..2 {
+            let x = 4.35 + col.to_f32() * 0.95
+            add_body(mut s, n, KIND_BLOCK_GRAY, x, y, -5.0, 2.6, 0.46, 0.21, 0.17)
+            n += 1
+            add_body(mut s, n, KIND_BLOCK_GRAY, x, y, -1.05, 2.6, 0.46, 0.21, 0.17)
+            n += 1
+        }
+    }
+    // Taupe raised-panel garage door: 4 cols x 4 rows of panels
+    for r in 0..4 {
+        for c in 0..4 {
+            let y = slab + 0.34 + r.to_f32() * 0.62
+            let z = -4.28 + c.to_f32() * 0.86
+            add_body(mut s, n, KIND_GARAGE, 3.62, y, z, 1.5, 0.06, 0.30, 0.42)
+            n += 1
+        }
+    }
+    // Garage door white trim surround
+    add_body(mut s, n, KIND_TRIM, 3.52, slab + 1.42, -4.62, 0.5, 0.09, 1.42, 0.09)
+    n += 1
+    add_body(mut s, n, KIND_TRIM, 3.52, slab + 1.42, -1.38, 0.5, 0.09, 1.42, 0.09)
+    n += 1
+    add_body(mut s, n, KIND_TRIM, 3.52, slab + 2.90, -3.0, 0.5, 0.09, 0.09, 1.72)
+    n += 1
+    // ---- Entry: recessed coral door, glass slit, frame, lanterns ----
+    add_body(mut s, n, KIND_DOOR, 6.15, slab + 1.26, 0.62, 1.7, 0.07, 1.26, 0.50)
+    n += 1
+    add_body(mut s, n, KIND_GLASS_GRID, 6.06, slab + 1.35, 0.98, 0.4, 0.04, 0.95, 0.09)
+    n += 1
+    add_body(mut s, n, KIND_TRIM, 6.05, slab + 1.32, 0.02, 0.5, 0.09, 1.34, 0.09)
+    n += 1
+    add_body(mut s, n, KIND_TRIM, 6.05, slab + 1.32, 1.24, 0.5, 0.09, 1.34, 0.09)
+    n += 1
+    add_body(mut s, n, KIND_TRIM, 6.05, slab + 2.72, 0.63, 0.5, 0.09, 0.09, 0.70)
+    n += 1
+    // Entry recess side cheeks
+    for row in 0..6 {
+        let y = slab + 0.21 + row.to_f32() * 0.42
+        add_body(mut s, n, KIND_BLOCK_GRAY, 5.95, y, -0.05, 2.2, 0.35, 0.21, 0.14)
+        n += 1
+        add_body(mut s, n, KIND_BLOCK_GRAY, 5.95, y, 1.32, 2.2, 0.35, 0.21, 0.14)
+        n += 1
+    }
+    // Wall lanterns by garage + entry (small dark bodies; glow is
+    // scenery-side in build_packet)
+    add_body(mut s, n, KIND_METAL, 3.45, slab + 2.05, -4.85, 0.3, 0.10, 0.22, 0.10)
+    n += 1
+    add_body(mut s, n, KIND_METAL, 5.45, slab + 2.05, 1.55, 0.3, 0.10, 0.22, 0.10)
+    n += 1
+    // ---- Windows + shutters (front) ----
+    // Right tall bay: stacked pairs, dark louver band between floors
+    n = window_front(mut s, n, 5.6, slab + 1.55, 2.95, 0.95, 0.42)
+    n = window_front(mut s, n, 5.6, slab + 1.55, 4.15, 0.95, 0.42)
+    n = window_front(mut s, n, 5.6, slab + 4.35, 2.95, 0.85, 0.42)
+    n = window_front(mut s, n, 5.6, slab + 4.35, 4.15, 0.85, 0.42)
+    for si in 0..2 {
+        let sz = 2.95 + si.to_f32() * 1.2
+        add_body(mut s, n, KIND_SHUTTER, 5.55, slab + 2.85, sz, 0.7, 0.06, 0.62, 0.46)
+        n += 1
+    }
+    // Upper shutters over entry + upper-centre muntin window + small
+    // square upper-left window
+    for si in 0..2 {
+        let sz = 0.45 + si.to_f32() * 1.0
+        add_body(mut s, n, KIND_SHUTTER, 5.55, slab + 4.45, sz, 0.7, 0.06, 0.62, 0.44)
+        n += 1
+    }
+    n = window_front(mut s, n, 5.6, slab + 4.45, -0.55, 0.72, 0.45)
+    n = window_front(mut s, n, 5.6, slab + 4.62, -3.5, 0.38, 0.38)
+    // Back windows + sliding doors
+    n = window_front(mut s, n, 12.0, slab + 1.55, -3.5, 0.85, 0.45)
+    n = window_front(mut s, n, 12.0, slab + 1.55, 3.5, 0.85, 0.45)
+    n = window_front(mut s, n, 12.0, slab + 4.35, -3.5, 0.85, 0.45)
+    n = window_front(mut s, n, 12.0, slab + 4.35, 3.5, 0.85, 0.45)
+    add_body(mut s, n, KIND_GLASS_GRID, 12.0, slab + 1.26, -0.5, 0.9, 0.05, 1.26, 0.48)
+    n += 1
+    add_body(mut s, n, KIND_GLASS_GRID, 12.0, slab + 1.26, 0.5, 0.9, 0.05, 1.26, 0.48)
+    n += 1
+    // Side windows both floors
+    for side in 0..2 {
+        let wz = if side == 0 { -5.0 } else { 5.0 }
+        n = window_side(mut s, n, 8.5, slab + 1.55, wz, 0.85, 0.45)
+        n = window_side(mut s, n, 10.5, slab + 1.55, wz, 0.85, 0.45)
+        n = window_side(mut s, n, 8.5, slab + 4.35, wz, 0.85, 0.45)
+        n = window_side(mut s, n, 10.5, slab + 4.35, wz, 0.85, 0.45)
+    }
+    // ---- Second floor: joists + floor panels + partition + stairs ----
+    for ji in 0..6 {
+        let z = -4.2 + ji.to_f32() * 1.68
+        add_body(mut s, n, KIND_WOOD, 8.8, slab + 2.98, z, 1.8, 3.05, 0.09, 0.09)
+        n += 1
+    }
+    for pi in 0..6 {
+        let z = -4.15 + pi.to_f32() * 1.66
+        add_body(mut s, n, KIND_WOOD, 8.8, slab + 3.14, z, 2.4, 3.05, 0.07, 0.80)
+        n += 1
+    }
+    for si in 0..10 {
+        let x = 6.2 + si.to_f32() * 0.62
+        if x > 8.2 && x < 9.4 { continue }
+        add_body(mut s, n, KIND_WOOD, x, slab + 4.55, 0.4, 0.5, 0.06, 1.35, 0.06)
+        n += 1
+    }
+    for pi in 0..3 {
+        let x = 6.9 + pi.to_f32() * 1.9
+        if pi == 1 { continue }
+        add_body(mut s, n, KIND_DRYWALL, x, slab + 4.55, 0.4, 1.0, 0.9, 1.35, 0.045)
+        n += 1
+    }
+    for st in 0..6 {
+        add_body(mut s, n, KIND_WOOD, 10.9 - st.to_f32() * 0.42, slab + 0.25 + st.to_f32() * 0.47, -3.9, 0.9, 0.24, 0.09, 0.55)
+        n += 1
+    }
+    // Furniture both floors (sparse): sofa, table, TV, kitchen, beds
+    add_body(mut s, n, KIND_FABRIC, 7.2, slab + 0.45, 3.6, 2.2, 0.55, 0.45, 1.25)
+    n += 1
+    add_body(mut s, n, KIND_FABRIC, 6.75, slab + 0.95, 3.6, 2.0, 0.18, 0.55, 1.25)
+    n += 1
+    add_body(mut s, n, KIND_WOOD, 9.8, slab + 0.78, 3.4, 1.6, 0.95, 0.07, 0.6)
+    n += 1
+    add_body(mut s, n, KIND_METAL, 11.55, slab + 1.35, 3.4, 1.2, 0.06, 0.55, 0.95)
+    n += 1
+    add_body(mut s, n, KIND_WOOD, 11.45, slab + 0.5, -3.4, 2.6, 0.4, 0.5, 1.9)
+    n += 1
+    add_body(mut s, n, KIND_METAL, 11.4, slab + 1.0, -1.2, 3.2, 0.42, 1.0, 0.45)
+    n += 1
+    add_body(mut s, n, KIND_FABRIC, 9.6, slab + 3.62, -3.2, 2.4, 1.05, 0.42, 0.85)
+    n += 1
+    add_body(mut s, n, KIND_FABRIC, 7.4, slab + 3.62, 3.6, 2.4, 1.05, 0.42, 0.85)
+    n += 1
+    add_body(mut s, n, KIND_WOOD, 11.45, slab + 4.35, 4.3, 2.8, 0.35, 1.15, 0.5)
+    n += 1
+    add_body(mut s, n, KIND_WOOD, 6.6, slab + 3.95, -4.3, 1.4, 0.5, 0.75, 0.35)
+    n += 1
+    // Propane tank + crates by the garage (gameplay continuity)
+    add_body(mut s, n, KIND_BARREL, 3.1, slab + 0.75, -5.9, 1.3, 0.55, 0.75, 0.55)
+    n += 1
+    add_body(mut s, n, KIND_WOOD, 4.1, slab + 0.55, 5.7, 0.9, 0.55, 0.55, 0.55)
+    n += 1
+    add_body(mut s, n, KIND_WOOD, 4.1, slab + 1.65, 5.7, 0.9, 0.55, 0.55, 0.55)
+    n += 1
+    // ---- Main hip roof: gray tile strips, front/back + side slopes ----
+    let roof_ang: f32 = 0.50
+    for slope in 0..2 {
+        let sgn = if slope == 0 { -1.0 } else { 1.0 }
+        let qz = sinf(sgn * roof_ang / 2.0)
+        let qw = cosf(roof_ang / 2.0)
+        for trow in 0..6 {
+            let f = trow.to_f32() / 5.0
+            let x = 8.8 + sgn * (0.35 + f * 2.95)
+            let y = 7.28 - f * 1.42
+            for seg in 0..8 {
+                let z = -4.72 + seg.to_f32() * 1.35
+                add_body_rot(mut s, n, KIND_TILE_GRAY, x, y, z, 2.0, 0.44, 0.09, 0.68, 0.0, 0.0, qz, qw)
+                n += 1
+            }
+        }
+    }
+    // Side (hip) slopes: tiles tilt about x, narrowing toward ridge
+    for slope in 0..2 {
+        let sgn = if slope == 0 { -1.0 } else { 1.0 }
+        let qx = sinf(-sgn * roof_ang / 2.0)
+        let qw = cosf(roof_ang / 2.0)
+        for trow in 0..5 {
+            let f = trow.to_f32() / 4.0
+            let z = sgn * (5.05 - f * 1.55)
+            let y = 6.05 + f * 1.05
+            let segs = 5 - trow / 2
+            for seg in 0..segs {
+                let x = 8.8 + (seg.to_f32() - (segs.to_f32() - 1.0) * 0.5) * 1.25
+                add_body_rot(mut s, n, KIND_TILE_GRAY, x, y, z, 1.8, 0.60, 0.06, 0.42, qx, 0.0, 0.0, qw)
+                n += 1
+            }
+        }
+    }
+    for seg in 0..8 {
+        let z = -4.72 + seg.to_f32() * 1.35
+        add_body(mut s, n, KIND_TILE_GRAY, 8.8, 7.42, z, 1.2, 0.32, 0.12, 0.66)
+        n += 1
+    }
+    // Trusses under main roof
+    for ti in 0..5 {
+        let z = -4.6 + ti.to_f32() * 2.3
+        add_body(mut s, n, KIND_WOOD, 8.8, wall_top + 0.14, z, 1.8, 3.1, 0.11, 0.09)
+        n += 1
+        for slope in 0..2 {
+            let sgn = if slope == 0 { -1.0 } else { 1.0 }
+            let qz = sinf(sgn * roof_ang / 2.0)
+            let qw = cosf(roof_ang / 2.0)
+            add_body_rot(mut s, n, KIND_WOOD, 8.8 + sgn * 1.80, 6.30, z, 1.3, 1.45, 0.09, 0.08, 0.0, 0.0, qz, qw)
+            n += 1
+        }
+    }
+    // Dark fascia + gutters, main eaves
+    for fi in 0..2 {
+        let fx = if fi == 0 { 5.28 } else { 12.32 }
+        add_body(mut s, n, KIND_SHUTTER, fx, 5.92, 0.0, 2.0, 0.07, 0.15, 5.35)
+        n += 1
+        add_body(mut s, n, KIND_METAL, fx + if fi == 0 { -0.13 } else { 0.13 }, 5.78, 0.0, 1.3, 0.09, 0.07, 5.35)
+        n += 1
+    }
+    // ---- Garage hip roof (lower height) ----
+    let g_ang: f32 = 0.42
+    // Front slope
+    for trow in 0..5 {
+        let f = trow.to_f32() / 4.0
+        let x = 4.95 - f * 1.55
+        let y = 3.98 - f * 0.78
+        for seg in 0..5 {
+            let z = -4.72 + seg.to_f32() * 0.88
+            add_body_rot(mut s, n, KIND_TILE_GRAY, x, y, z, 1.7, 0.42, 0.09, 0.45, 0.0, 0.0, sinf(-g_ang / 2.0), cosf(g_ang / 2.0))
+            n += 1
+        }
+    }
+    // Back slope (into main wall)
+    for trow in 0..3 {
+        let f = trow.to_f32() / 2.0
+        let x = 5.05 + f * 0.65
+        let y = 3.98 - f * 0.42
+        for seg in 0..5 {
+            let z = -4.72 + seg.to_f32() * 0.88
+            add_body_rot(mut s, n, KIND_TILE_GRAY, x, y, z, 1.7, 0.42, 0.09, 0.45, 0.0, 0.0, sinf(g_ang / 2.0), cosf(g_ang / 2.0))
+            n += 1
+        }
+    }
+    // Side slopes
+    for slope in 0..2 {
+        let sgn = if slope == 0 { -1.0 } else { 1.0 }
+        let qx = sinf(-sgn * g_ang / 2.0)
+        let qw = cosf(g_ang / 2.0)
+        for trow in 0..4 {
+            let f = trow.to_f32() / 3.0
+            let z = -3.05 + sgn * (2.05 - f * 1.05)
+            let y = 3.30 + f * 0.62
+            for seg in 0..3 {
+                let x = 4.15 + seg.to_f32() * 0.85
+                add_body_rot(mut s, n, KIND_TILE_GRAY, x, y, z, 1.6, 0.42, 0.06, 0.40, qx, 0.0, 0.0, qw)
+                n += 1
+            }
+        }
+    }
+    for seg in 0..5 {
+        let z = -4.72 + seg.to_f32() * 0.88
+        add_body(mut s, n, KIND_TILE_GRAY, 5.0, 4.10, z, 1.1, 0.30, 0.11, 0.43)
+        n += 1
+    }
+    // Garage fascia
+    add_body(mut s, n, KIND_SHUTTER, 3.28, 3.22, -3.05, 1.8, 0.07, 0.14, 2.25)
+    n += 1
+    add_body(mut s, n, KIND_SHUTTER, 4.6, 3.22, -5.28, 1.6, 1.45, 0.14, 0.07)
+    n += 1
+    add_body(mut s, n, KIND_SHUTTER, 4.6, 3.22, -0.82, 1.6, 1.45, 0.14, 0.07)
+    n += 1
+    // ---- Entry awning: small gray tile slope over the door ----
+    for seg in 0..3 {
+        let z = 0.05 + seg.to_f32() * 0.62
+        add_body_rot(mut s, n, KIND_TILE_GRAY, 5.55, slab + 3.02, z, 1.2, 0.62, 0.06, 0.30, 0.0, 0.0, sinf(-0.20), cosf(0.20))
+        n += 1
+    }
+    add_body(mut s, n, KIND_SHUTTER, 4.98, slab + 2.86, 0.67, 1.0, 0.06, 0.12, 0.98)
+    n += 1
+    // Explosive barrels inside the house (0014): garage interior,
+    // living room, kitchen, upstairs both ends. Free-standing.
+    add_body(mut s, n, KIND_BARREL, 4.75, slab + 0.62, -3.05, 1.3, 0.42, 0.62, 0.42)
+    n += 1
+    add_body(mut s, n, KIND_BARREL, 7.05, slab + 0.62, 2.25, 1.3, 0.42, 0.62, 0.42)
+    n += 1
+    add_body(mut s, n, KIND_BARREL, 10.55, slab + 0.62, -2.35, 1.3, 0.42, 0.62, 0.42)
+    n += 1
+    add_body(mut s, n, KIND_BARREL, 8.7, slab + 3.83, 3.75, 1.3, 0.42, 0.62, 0.42)
+    n += 1
+    add_body(mut s, n, KIND_BARREL, 10.75, slab + 3.83, -3.85, 1.3, 0.42, 0.62, 0.42)
+    n += 1
+    // Yard lamp post (destructible, 0013) + terrace lamps.
+    n = build_lamp(mut s, n, 2.7, 4.7, 0.22, 3.7)
+    n = build_lamp(mut s, n, CANNON_X + 0.6, -4.7, 0.22, 3.1)
+    n = build_lamp(mut s, n, CANNON_X + 0.6, 4.7, 0.22, 3.1)
+    n
+}

@@ -1,0 +1,427 @@
+// Canon Blood — Chapter scenes (Florida/Desert/Port) and campaign composition.
+// Module split 0017 (see REFACTOR-PLAN.md). Same namespace:
+// sibling files share private helpers by short name.
+
+namespace canon_blood
+
+fn build_chapter(mut s: State, level: f32) -> u64 {
+    let n: u64 = 0
+    let ch = chapter_of(level)
+    let local = local_of(level)
+    // Chapter palettes (body colours remapped in body_color).
+    let wall = if ch < 1.5 { KIND_BLOCK } else { KIND_BLOCK_GRAY }
+    let wall2 = if ch < 1.5 { KIND_BLOCK_GRAY } else { KIND_BLOCK }
+    let roof = if ch < 1.5 { KIND_TILE } else { KIND_TILE_GRAY }
+    if level == 104.0 {
+        // Desert bonus playground.
+        n = crate_stack(mut s, n, 7.0, -3.4, 4, 4, true)
+        n = tower(mut s, n, 10.6, 0.0, 2.0, 12, wall, roof)
+        n = store_house(mut s, n, 8.0, 3.9, 1.7, 1.9, 7, wall2, roof)
+        for i in 0..7 {
+            n = barrel_at(mut s, n, 5.6 + (i % 3).to_f32() * 2.2, -4.4 + i.to_f32() * 1.45)
+        }
+        n = barrel_at(mut s, n, 10.6, 0.0)
+        return n
+    }
+    if level == 105.0 {
+        // Port bonus playground.
+        n = container_stack(mut s, n, 7.5, -3.2, 3, 3, KIND_METAL)
+        n = gantry(mut s, n, 10.8, 1.8, 1.7, 5.2, KIND_METAL)
+        n = crate_stack(mut s, n, 6.4, 3.6, 4, 4, true)
+        for i in 0..7 {
+            n = barrel_at(mut s, n, 5.6 + (i % 3).to_f32() * 2.4, -0.6 + i.to_f32() * 0.9)
+        }
+        n = barrel_at(mut s, n, 12.2, -3.6)
+        return n
+    }
+    if ch < 1.5 {
+        // ---- Chapter 2: desert frontier ----
+        if local == 1.0 {
+            // Dusty Crates: crate stacks + adobe backdrop wall.
+            n = crate_stack(mut s, n, 7.0, -3.0, 3, 4, true)
+            n = crate_stack(mut s, n, 8.6, 0.2, 4, 4, true)
+            n = crate_stack(mut s, n, 7.0, 3.2, 3, 3, false)
+            n = wall_z(mut s, n, 11.4, -5.0, 5.0, 5, wall, 999.0, 1000.0, 0)
+            n = crate_stack(mut s, n, 10.0, 0.0, 2, 3, false)
+        } else if local == 2.0 {
+            // Adobe Wall: thick adobe, glass lookout, crates behind.
+            n = wall_z(mut s, n, 6.5, -5.5, 5.5, 10, wall, 999.0, 1000.0, 0)
+            n = glass_wall(mut s, n, 8.6, -3.3, 3.3, 4)
+            n = wall_z(mut s, n, 11.2, -4.0, 4.0, 7, wall2, -0.6, 0.6, 5)
+            n = crate_stack(mut s, n, 9.8, -2.6, 3, 4, true)
+            n = crate_stack(mut s, n, 9.8, 2.6, 3, 4, false)
+        } else if local == 3.0 {
+            // Frontier Store: adobe store + porch + side shed.
+            n = store_house(mut s, n, 9.0, -1.4, 2.6, 3.2, 8, wall, roof)
+            n = warehouse(mut s, n, 9.4, 3.9, 1.7, 1.7, 6, wall2, KIND_WOOD)
+            n = crate_stack(mut s, n, 5.8, 3.4, 3, 3, true)
+            n = barrel_at(mut s, n, 6.2, -4.6)
+        } else if local == 4.0 {
+            // Water Tower: tank on legs + adobe pump house.
+            n = tank_tower(mut s, n, 9.6, -2.4, 3.6, 1.55)
+            n = store_house(mut s, n, 8.6, 3.4, 2.0, 2.2, 7, wall, roof)
+            n = crate_stack(mut s, n, 6.2, -4.2, 3, 4, true)
+            n = crate_stack(mut s, n, 11.8, 0.6, 3, 3, false)
+            n = barrel_at(mut s, n, 7.0, 0.4)
+        } else if local == 5.0 {
+            // Grain Silos: twin silo towers + barn.
+            n = tower(mut s, n, 8.2, -3.2, 1.5, 17, wall2, roof)
+            n = tower(mut s, n, 8.2, 0.4, 1.5, 15, wall2, roof)
+            n = warehouse(mut s, n, 10.2, 3.8, 2.2, 2.0, 8, wall, KIND_WOOD)
+            n = crate_stack(mut s, n, 6.0, 3.8, 3, 4, true)
+            n = barrel_at(mut s, n, 8.2, -3.2)
+        } else if local == 6.0 {
+            // Mine Headframe: gantry + shaft house + ore crates.
+            n = gantry(mut s, n, 10.4, -1.8, 1.9, 6.0, KIND_WOOD)
+            n = warehouse(mut s, n, 9.2, 3.4, 2.4, 2.2, 8, wall, roof)
+            n = crate_stack(mut s, n, 6.4, -4.0, 4, 4, false)
+            n = crate_stack(mut s, n, 6.4, 0.8, 3, 5, true)
+            n = barrel_at(mut s, n, 10.4, -1.8)
+            n = barrel_at(mut s, n, 7.6, 4.8)
+        } else if local == 7.0 {
+            // Barrel Corral: fenced yard of barrels + barn.
+            n = warehouse(mut s, n, 10.6, 0.0, 2.6, 4.6, 8, wall, KIND_WOOD)
+            n = wall_z(mut s, n, 5.6, -5.2, 5.2, 4, KIND_WOOD, -0.6, 0.6, 3)
+            n = wall_x(mut s, n, -5.2, 5.6, 10.6, 5, KIND_WOOD)
+            n = wall_x(mut s, n, 5.2, 5.6, 10.6, 5, KIND_WOOD)
+            for i in 0..6 {
+                n = barrel_at(mut s, n, 7.0 + (i % 3).to_f32() * 1.5, -3.2 + (i / 3).to_f32() * 6.4)
+            }
+            n = barrel_at(mut s, n, 10.6, 0.0)
+            n = crate_stack(mut s, n, 8.8, 0.0, 3, 4, true)
+        } else if local == 8.0 {
+            // Main Street: three storefronts in a row.
+            n = store_house(mut s, n, 9.2, -4.1, 2.2, 1.9, 8, wall, roof)
+            n = store_house(mut s, n, 9.6, 0.0, 2.5, 2.0, 10, wall2, roof)
+            n = store_house(mut s, n, 9.2, 4.1, 2.2, 1.9, 8, wall, KIND_WOOD)
+            n = crate_stack(mut s, n, 6.0, -2.0, 3, 3, true)
+            n = crate_stack(mut s, n, 6.0, 2.2, 3, 4, false)
+            n = barrel_at(mut s, n, 7.2, 0.0)
+        } else if local == 9.0 {
+            // Canyon Fort: adobe curtain wall, towers, keep.
+            n = tower(mut s, n, 7.2, -4.0, 1.8, 13, wall, roof)
+            n = tower(mut s, n, 7.2, 4.0, 1.8, 13, wall, roof)
+            n = wall_z(mut s, n, 6.2, -2.5, 2.5, 11, wall, -0.6, 0.6, 7)
+            n = tower(mut s, n, 11.0, 0.0, 2.0, 15, wall2, roof)
+            n = wall_x(mut s, n, -5.6, 6.2, 12.4, 8, wall)
+            n = wall_x(mut s, n, 5.6, 6.2, 12.4, 8, wall)
+            n = barrel_at(mut s, n, 8.8, -1.8)
+            n = barrel_at(mut s, n, 8.8, 1.8)
+            n = crate_stack(mut s, n, 9.8, 0.0, 3, 4, true)
+        } else if local == 10.0 {
+            // Train Depot: long warehouse, water tower, freight.
+            n = warehouse(mut s, n, 10.4, -1.6, 2.8, 4.4, 10, wall2, roof)
+            n = tank_tower(mut s, n, 7.4, 4.0, 3.2, 1.35)
+            n = crate_stack(mut s, n, 6.2, -4.4, 4, 5, true)
+            n = crate_stack(mut s, n, 6.2, -0.6, 3, 4, false)
+            n = container_stack(mut s, n, 12.0, 4.2, 2, 2, KIND_WOOD)
+            n = barrel_at(mut s, n, 10.4, -1.6)
+            n = barrel_at(mut s, n, 8.6, 1.8)
+        } else if local == 11.0 {
+            // Adobe Citadel: twin keeps behind a high wall.
+            n = wall_z(mut s, n, 5.8, -5.8, 5.8, 11, wall, -0.6, 0.6, 7)
+            n = tower(mut s, n, 9.4, -3.4, 1.9, 12, wall, roof)
+            n = tower(mut s, n, 9.4, 3.4, 1.9, 12, wall2, roof)
+            n = tower(mut s, n, 12.0, 0.0, 1.7, 14, wall, roof)
+            n = wall_x(mut s, n, -5.8, 5.8, 13.2, 7, wall2)
+            n = wall_x(mut s, n, 5.8, 5.8, 13.2, 7, wall2)
+            n = barrel_at(mut s, n, 7.6, -1.6)
+            n = barrel_at(mut s, n, 7.6, 1.6)
+            n = barrel_at(mut s, n, 10.8, 0.0)
+            n = crate_stack(mut s, n, 9.4, 0.0, 3, 5, true)
+        } else {
+            // Frontier Fortress finale: everything, bigger.
+            n = tower(mut s, n, 6.8, -4.4, 1.8, 9, wall, roof)
+            n = tower(mut s, n, 6.8, 4.4, 1.8, 9, wall, roof)
+            n = tower(mut s, n, 6.8, 0.0, 1.6, 8, wall2, roof)
+            n = wall_z(mut s, n, 5.4, -3.0, 3.0, 10, wall, 999.0, 1000.0, 0)
+            n = tower(mut s, n, 11.0, 0.0, 2.1, 10, wall2, roof)
+            n = warehouse(mut s, n, 10.8, -4.2, 1.9, 1.7, 5, wall, KIND_WOOD)
+            n = warehouse(mut s, n, 10.8, 4.2, 1.9, 1.7, 5, wall, KIND_WOOD)
+            n = wall_x(mut s, n, -6.0, 5.4, 13.2, 3, wall)
+            n = wall_x(mut s, n, 6.0, 5.4, 13.2, 3, wall)
+            n = barrel_at(mut s, n, 8.6, -2.4)
+            n = barrel_at(mut s, n, 8.6, 2.4)
+            n = barrel_at(mut s, n, 11.0, 0.0)
+            n = barrel_at(mut s, n, 12.4, -4.2)
+            n = barrel_at(mut s, n, 12.4, 4.2)
+            n = crate_stack(mut s, n, 9.2, 0.0, 3, 5, true)
+        }
+    } else {
+        // ---- Chapter 3: industrial port ----
+        if local == 1.0 {
+            // Container Yard: stacks + crates + low wall.
+            n = container_stack(mut s, n, 8.0, -3.4, 3, 3, KIND_METAL)
+            n = container_stack(mut s, n, 8.0, 1.4, 3, 2, KIND_METAL)
+            n = crate_stack(mut s, n, 6.2, 4.2, 4, 4, true)
+            n = wall_z(mut s, n, 11.6, -5.0, 5.0, 6, wall, 999.0, 1000.0, 0)
+            n = crate_stack(mut s, n, 10.2, 0.0, 3, 4, false)
+        } else if local == 2.0 {
+            // Warehouse Row: two warehouses, containers between.
+            n = warehouse(mut s, n, 9.4, -3.4, 2.6, 2.3, 9, wall, roof)
+            n = warehouse(mut s, n, 9.8, 3.6, 2.8, 2.1, 10, wall2, roof)
+            n = container_stack(mut s, n, 6.6, 0.2, 2, 3, KIND_METAL)
+            n = crate_stack(mut s, n, 12.4, 0.0, 3, 4, true)
+            n = barrel_at(mut s, n, 9.4, -3.4)
+        } else if local == 3.0 {
+            // Crane Dock: gantry crane over container stacks.
+            n = gantry(mut s, n, 10.2, -1.6, 2.0, 6.4, KIND_METAL)
+            n = container_stack(mut s, n, 8.4, 3.6, 3, 3, KIND_METAL)
+            n = warehouse(mut s, n, 11.4, 3.8, 1.8, 1.9, 8, wall, roof)
+            n = crate_stack(mut s, n, 6.2, -4.2, 4, 4, true)
+            n = crate_stack(mut s, n, 6.6, 0.6, 3, 5, false)
+            n = barrel_at(mut s, n, 10.2, -1.6)
+        } else if local == 4.0 {
+            // Silo Farm: three silos + conveyor house.
+            n = tower(mut s, n, 8.6, -3.8, 1.5, 17, wall, roof)
+            n = tower(mut s, n, 8.6, -0.4, 1.5, 19, wall, roof)
+            n = tower(mut s, n, 8.6, 3.0, 1.5, 15, wall2, roof)
+            n = warehouse(mut s, n, 11.6, 4.4, 1.7, 1.6, 6, wall2, KIND_METAL)
+            n = crate_stack(mut s, n, 6.2, 4.6, 3, 4, true)
+            n = barrel_at(mut s, n, 8.6, -0.4)
+        } else if local == 5.0 {
+            // Factory Floor: big warehouse + chimney + crates.
+            n = warehouse(mut s, n, 9.8, -1.2, 3.2, 4.2, 11, wall, roof)
+            n = tower(mut s, n, 11.8, 4.2, 1.0, 22, wall2, KIND_METAL)
+            n = container_stack(mut s, n, 6.4, 4.0, 2, 2, KIND_METAL)
+            n = crate_stack(mut s, n, 9.8, -1.2, 3, 4, true)
+            n = barrel_at(mut s, n, 8.4, -3.4)
+            n = barrel_at(mut s, n, 11.2, 0.8)
+        } else if local == 6.0 {
+            // Refinery: tank towers, pipes, barrel farm.
+            n = tank_tower(mut s, n, 8.4, -3.6, 2.2, 1.7)
+            n = tank_tower(mut s, n, 8.4, 0.6, 2.2, 1.7)
+            n = tank_tower(mut s, n, 11.6, -1.4, 2.6, 1.5)
+            n = warehouse(mut s, n, 10.8, 4.0, 2.2, 2.0, 8, wall, KIND_METAL)
+            for i in 0..4 {
+                n = cbox(mut s, n, KIND_METAL, 8.4, 3.4, -2.6 + i.to_f32() * 1.15, 1.2, 0.16, 0.16, 0.62)
+            }
+            // Spread out: one chain must not clear the refinery.
+            n = barrel_at(mut s, n, 6.2, 3.6)
+            n = barrel_at(mut s, n, 7.8, 4.6)
+            n = barrel_at(mut s, n, 10.2, -4.4)
+            n = barrel_at(mut s, n, 12.8, 3.2)
+            n = barrel_at(mut s, n, 6.0, -1.6)
+            n = crate_stack(mut s, n, 12.4, 1.2, 3, 4, false)
+        } else if local == 7.0 {
+            // Port Fortress: curtain wall, container bastions, keep.
+            n = container_stack(mut s, n, 6.8, -4.4, 2, 4, KIND_METAL)
+            n = container_stack(mut s, n, 6.8, 4.4, 2, 4, KIND_METAL)
+            n = wall_z(mut s, n, 6.2, -2.6, 2.6, 12, wall, -0.6, 0.6, 7)
+            n = tower(mut s, n, 11.0, 0.0, 2.0, 16, wall2, roof)
+            n = wall_x(mut s, n, -5.8, 6.2, 12.6, 9, wall)
+            n = wall_x(mut s, n, 5.8, 6.2, 12.6, 9, wall)
+            n = barrel_at(mut s, n, 8.8, -1.8)
+            n = barrel_at(mut s, n, 8.8, 1.8)
+            n = crate_stack(mut s, n, 9.8, 0.0, 3, 5, true)
+        } else if local == 8.0 {
+            // Steel Towers: twin metal-clad towers + bridge.
+            n = tower(mut s, n, 8.4, -3.2, 1.9, 18, wall2, KIND_METAL)
+            n = tower(mut s, n, 8.4, 3.2, 1.9, 18, wall2, KIND_METAL)
+            for i in 0..7 {
+                n = cbox(mut s, n, KIND_METAL, 8.4, 0.35 + 18.0 * 0.42 + 0.28, -1.65 + i.to_f32() * 0.55, 1.2, 0.9, 0.08, 0.26)
+            }
+            n = glass_wall(mut s, n, 5.8, -2.2, 2.2, 4)
+            n = crate_stack(mut s, n, 8.4, 0.0, 3, 5, true)
+            n = barrel_at(mut s, n, 8.4, -3.2)
+            n = barrel_at(mut s, n, 8.4, 3.2)
+        } else if local == 9.0 {
+            // Chemical Plant: silos, warehouse, barrel stores.
+            n = tower(mut s, n, 8.8, -4.0, 1.5, 20, wall, roof)
+            n = tower(mut s, n, 8.8, -0.8, 1.5, 18, wall2, roof)
+            n = warehouse(mut s, n, 10.6, 3.4, 2.6, 2.6, 10, wall, KIND_METAL)
+            n = gantry(mut s, n, 12.0, -3.6, 1.5, 5.6, KIND_METAL)
+            for i in 0..6 {
+                n = barrel_at(mut s, n, 6.4 + (i % 3).to_f32() * 1.5, 2.6 + (i / 3).to_f32() * 1.8)
+            }
+            n = barrel_at(mut s, n, 10.6, 3.4)
+            n = crate_stack(mut s, n, 7.0, 0.8, 3, 4, true)
+        } else if local == 10.0 {
+            // Harbor Keep: fortress + crane + containers.
+            n = tower(mut s, n, 7.2, -4.2, 1.9, 14, wall, roof)
+            n = tower(mut s, n, 7.2, 4.2, 1.9, 14, wall, roof)
+            n = wall_z(mut s, n, 6.2, -2.6, 2.6, 11, wall2, -0.6, 0.6, 7)
+            n = tower(mut s, n, 11.2, -1.4, 2.0, 14, wall, roof)
+            n = gantry(mut s, n, 11.4, 3.6, 1.6, 5.8, KIND_METAL)
+            n = wall_x(mut s, n, -6.0, 6.2, 13.0, 7, wall)
+            n = wall_x(mut s, n, 6.0, 6.2, 13.0, 7, wall)
+            n = container_stack(mut s, n, 9.2, 1.8, 2, 3, KIND_METAL)
+            n = barrel_at(mut s, n, 8.8, -2.0)
+            n = barrel_at(mut s, n, 11.2, -1.4)
+            n = crate_stack(mut s, n, 9.6, -3.8, 3, 4, true)
+        } else if local == 11.0 {
+            // Industrial Citadel: high wall, twin keeps, silo.
+            n = wall_z(mut s, n, 5.8, -5.8, 5.8, 10, wall, -0.6, 0.6, 7)
+            n = tower(mut s, n, 9.6, -3.6, 1.9, 12, wall2, roof)
+            n = tower(mut s, n, 9.6, 3.6, 1.9, 12, wall, roof)
+            n = tower(mut s, n, 12.2, 0.0, 1.6, 15, wall, KIND_METAL)
+            n = wall_x(mut s, n, -5.8, 5.8, 13.4, 6, wall2)
+            n = wall_x(mut s, n, 5.8, 5.8, 13.4, 6, wall2)
+            n = barrel_at(mut s, n, 7.8, -1.8)
+            n = barrel_at(mut s, n, 7.8, 1.8)
+            n = barrel_at(mut s, n, 9.6, 0.0)
+            n = crate_stack(mut s, n, 9.6, 0.0, 3, 5, true)
+        } else {
+            // Port Authority finale: everything, biggest.
+            n = tower(mut s, n, 6.8, -4.5, 1.8, 10, wall, roof)
+            n = tower(mut s, n, 6.8, 4.5, 1.8, 10, wall, roof)
+            n = container_stack(mut s, n, 6.6, 0.0, 3, 4, KIND_METAL)
+            n = wall_z(mut s, n, 5.4, -3.0, 3.0, 9, wall2, 999.0, 1000.0, 0)
+            n = tower(mut s, n, 11.2, 0.0, 2.1, 12, wall2, roof)
+            n = warehouse(mut s, n, 10.8, -4.3, 1.9, 1.7, 6, wall, KIND_METAL)
+            n = warehouse(mut s, n, 10.8, 4.3, 1.9, 1.7, 6, wall, KIND_METAL)
+            n = wall_x(mut s, n, -6.1, 5.4, 13.4, 3, wall)
+            n = wall_x(mut s, n, 6.1, 5.4, 13.4, 3, wall)
+            n = barrel_at(mut s, n, 8.8, -2.5)
+            n = barrel_at(mut s, n, 8.8, 2.5)
+            n = barrel_at(mut s, n, 11.2, 0.0)
+            n = barrel_at(mut s, n, 12.6, -4.3)
+            n = barrel_at(mut s, n, 12.6, 4.3)
+            n = crate_stack(mut s, n, 9.4, 0.0, 3, 5, true)
+        }
+    }
+    n
+}
+
+fn build_campaign(mut s: State, level: f32) -> u64 {
+    let n: u64 = 0
+    if chapter_of(level) > 0.0 {
+        n = build_chapter(mut s, level)
+    } else if level == 1.0 {
+        // Crate Yard: wood crates, glass on top.
+        n = crate_stack(mut s, n, 7.0, -3.0, 3, 3, true)
+        n = crate_stack(mut s, n, 8.6, 0.0, 3, 4, true)
+        n = crate_stack(mut s, n, 7.0, 3.0, 3, 3, true)
+        n = crate_stack(mut s, n, 10.2, -1.6, 2, 2, false)
+        n = crate_stack(mut s, n, 10.2, 1.6, 2, 2, false)
+    } else if level == 2.0 {
+        // Glassworks: framed glass walls, crates behind.
+        n = glass_wall(mut s, n, 6.0, -4.4, 4.4, 3)
+        n = glass_wall(mut s, n, 9.0, -3.3, 3.3, 4)
+        n = crate_stack(mut s, n, 7.6, -2.6, 3, 3, false)
+        n = crate_stack(mut s, n, 7.6, 2.6, 3, 3, false)
+        n = crate_stack(mut s, n, 11.0, 0.0, 3, 4, true)
+    } else if level == 3.0 {
+        // Block Wall: concrete first, crates sheltered behind.
+        n = wall_z(mut s, n, 6.5, -5.0, 5.0, 9, KIND_BLOCK, 999.0, 1000.0, 0)
+        n = wall_z(mut s, n, 10.0, -4.0, 4.0, 6, KIND_BLOCK_GRAY, -0.6, 0.6, 5)
+        n = crate_stack(mut s, n, 8.3, -2.6, 3, 3, true)
+        n = crate_stack(mut s, n, 8.3, 2.6, 3, 3, true)
+        n = crate_stack(mut s, n, 11.6, 0.0, 3, 4, false)
+    } else if level == 4.0 {
+        // Twin Towers + timber bridge.
+        n = tower(mut s, n, 8.0, -3.0, 1.6, 10, KIND_BLOCK, KIND_WOOD)
+        n = tower(mut s, n, 8.0, 3.0, 1.6, 10, KIND_BLOCK, KIND_WOOD)
+        for i in 0..6 {
+            n = cbox(mut s, n, KIND_WOOD, 8.0, 0.35 + 10.0 * 0.42 + 0.28, -1.35 + i.to_f32() * 0.55, 1.0, 0.8, 0.08, 0.26)
+        }
+        n = crate_stack(mut s, n, 8.0, 0.0, 3, 3, true)
+        n = barrel_at(mut s, n, 5.6, 0.0)
+    } else if level == 5.0 {
+        // Timber Frame: posts, beams, drywall + glass infill, tile roof.
+        for side in 0..2 {
+            let wz = if side == 0 { -4.0 } else { 4.0 }
+            for i in 0..6 {
+                n = cbox(mut s, n, KIND_WOOD, 5.5 + i.to_f32() * 1.4, 0.35 + 1.7, wz, 0.9, 0.09, 1.7, 0.09)
+            }
+            n = cbox(mut s, n, KIND_WOOD, 9.0, 0.35 + 3.45, wz, 1.6, 3.7, 0.11, 0.11)
+            for i in 0..5 {
+                let kind = if i % 2 == 0 { KIND_DRYWALL } else { KIND_GLASS }
+                n = cbox(mut s, n, kind, 6.2 + i.to_f32() * 1.4, 0.35 + 1.7, wz, 0.7, 0.65, 1.65, 0.05)
+            }
+        }
+        n = glass_wall(mut s, n, 5.5, -3.3, 3.3, 3)
+        n = wall_z(mut s, n, 12.5, -4.0, 4.0, 8, KIND_BLOCK, 999.0, 1000.0, 0)
+        for i in 0..9 {
+            n = cbox(mut s, n, KIND_TILE, 5.8 + i.to_f32() * 0.82, 0.35 + 3.75, 0.0, 1.4, 0.42, 0.07, 4.3)
+        }
+        n = crate_stack(mut s, n, 8.6, -2.0, 3, 3, false)
+        n = crate_stack(mut s, n, 8.6, 2.0, 3, 3, false)
+        n = barrel_at(mut s, n, 11.2, 0.0)
+    } else if level == 6.0 {
+        // Barrel Depot: warehouse, barrels inside.
+        n = wall_z(mut s, n, 5.5, -5.0, 5.0, 7, KIND_BLOCK_GRAY, -1.1, 1.1, 6)
+        n = wall_z(mut s, n, 12.5, -5.0, 5.0, 7, KIND_BLOCK_GRAY, 999.0, 1000.0, 0)
+        n = wall_x(mut s, n, -5.0, 5.5, 12.5, 7, KIND_BLOCK_GRAY)
+        n = wall_x(mut s, n, 5.0, 5.5, 12.5, 7, KIND_BLOCK_GRAY)
+        for i in 0..8 {
+            n = cbox(mut s, n, KIND_WOOD, 6.0 + i.to_f32() * 0.9, 0.35 + 7.0 * 0.42 + 0.1, 0.0, 1.2, 0.44, 0.08, 5.2)
+        }
+        n = barrel_at(mut s, n, 7.5, -3.0)
+        n = barrel_at(mut s, n, 7.5, 3.0)
+        n = barrel_at(mut s, n, 9.5, 0.0)
+        n = barrel_at(mut s, n, 11.0, -2.0)
+        n = barrel_at(mut s, n, 11.0, 2.0)
+        n = crate_stack(mut s, n, 9.0, -3.4, 3, 3, false)
+        n = crate_stack(mut s, n, 9.0, 3.4, 3, 3, false)
+    } else if level == 7.0 {
+        // High Rise: tall gray tower, glass band, barrel at its heart.
+        n = tower(mut s, n, 8.8, 0.0, 2.3, 20, KIND_BLOCK_GRAY, KIND_TILE_GRAY)
+        n = glass_wall(mut s, n, 6.2, -2.2, 2.2, 4)
+        n = barrel_at(mut s, n, 8.8, 0.0)
+        n = barrel_at(mut s, n, 5.2, -3.6)
+        n = crate_stack(mut s, n, 5.6, 3.8, 3, 3, true)
+        n = crate_stack(mut s, n, 12.0, -3.8, 2, 4, false)
+    } else if level == 8.0 {
+        // Fortress: twin towers, curtain wall with gate, barrels.
+        n = tower(mut s, n, 7.2, -3.9, 1.8, 13, KIND_BLOCK, KIND_TILE)
+        n = tower(mut s, n, 7.2, 3.9, 1.8, 13, KIND_BLOCK, KIND_TILE)
+        n = wall_z(mut s, n, 6.2, -2.4, 2.4, 10, KIND_BLOCK, -0.6, 0.6, 6)
+        n = wall_z(mut s, n, 11.8, -5.0, 5.0, 9, KIND_BLOCK_GRAY, 999.0, 1000.0, 0)
+        n = wall_x(mut s, n, -5.4, 6.2, 11.8, 8, KIND_BLOCK)
+        n = wall_x(mut s, n, 5.4, 6.2, 11.8, 8, KIND_BLOCK)
+        for i in 0..5 {
+            n = cbox(mut s, n, KIND_METAL, 6.2, 0.35 + 10.0 * 0.42 + 0.35, -2.0 + i.to_f32() * 1.0, 1.8, 0.08, 0.35, 0.45)
+        }
+        n = barrel_at(mut s, n, 8.6, -1.8)
+        n = barrel_at(mut s, n, 8.6, 1.8)
+        n = barrel_at(mut s, n, 10.4, 0.0)
+        n = crate_stack(mut s, n, 9.6, 0.0, 3, 4, true)
+    } else if level == 11.0 {
+        // Grand Fortress: bigger towers, inner keep.
+        n = tower(mut s, n, 7.0, -4.1, 1.9, 13, KIND_BLOCK_GRAY, KIND_TILE_GRAY)
+        n = tower(mut s, n, 7.0, 4.1, 1.9, 13, KIND_BLOCK_GRAY, KIND_TILE_GRAY)
+        n = wall_z(mut s, n, 5.8, -2.6, 2.6, 12, KIND_BLOCK_GRAY, -0.6, 0.6, 7)
+        n = tower(mut s, n, 10.6, 0.0, 2.0, 15, KIND_BLOCK, KIND_TILE)
+        n = wall_x(mut s, n, -5.8, 5.8, 12.6, 8, KIND_BLOCK)
+        n = wall_x(mut s, n, 5.8, 5.8, 12.6, 8, KIND_BLOCK)
+        n = barrel_at(mut s, n, 8.2, -2.2)
+        n = barrel_at(mut s, n, 8.2, 2.2)
+        n = barrel_at(mut s, n, 10.6, 0.0)
+        n = barrel_at(mut s, n, 6.8, 0.0)
+        n = crate_stack(mut s, n, 9.2, 0.0, 3, 4, true)
+    } else if level == 12.0 {
+        // Citadel finale: three towers, tall keep, barrel stores.
+        n = tower(mut s, n, 6.6, -4.3, 1.7, 10, KIND_BLOCK, KIND_TILE)
+        n = tower(mut s, n, 6.6, 4.3, 1.7, 10, KIND_BLOCK, KIND_TILE)
+        n = tower(mut s, n, 6.6, 0.0, 1.5, 9, KIND_BLOCK_GRAY, KIND_TILE_GRAY)
+        n = wall_z(mut s, n, 5.2, -3.0, 3.0, 9, KIND_BLOCK, 999.0, 1000.0, 0)
+        n = tower(mut s, n, 10.8, 0.0, 2.0, 15, KIND_BLOCK_GRAY, KIND_TILE_GRAY)
+        n = wall_x(mut s, n, -6.0, 5.2, 13.0, 5, KIND_BLOCK)
+        n = wall_x(mut s, n, 6.0, 5.2, 13.0, 5, KIND_BLOCK)
+        n = barrel_at(mut s, n, 8.4, -2.6)
+        n = barrel_at(mut s, n, 8.4, 2.6)
+        n = barrel_at(mut s, n, 10.8, 0.0)
+        n = barrel_at(mut s, n, 12.2, -3.4)
+        n = barrel_at(mut s, n, 12.2, 3.4)
+        n = crate_stack(mut s, n, 9.0, 0.0, 3, 5, true)
+    } else {
+        // Bonus 103 Barrel Playground (also fallback).
+        n = crate_stack(mut s, n, 7.0, -3.4, 4, 4, true)
+        n = crate_stack(mut s, n, 7.0, 3.4, 4, 4, true)
+        n = tower(mut s, n, 10.6, 0.0, 2.0, 12, KIND_BLOCK, KIND_TILE)
+        n = glass_wall(mut s, n, 5.2, -2.2, 2.2, 3)
+        for i in 0..7 {
+            n = barrel_at(mut s, n, 5.8 + (i % 3).to_f32() * 2.2, -4.4 + i.to_f32() * 1.45)
+        }
+        n = barrel_at(mut s, n, 10.6, 0.0)
+        n = barrel_at(mut s, n, 12.4, -3.0)
+        n = barrel_at(mut s, n, 12.4, 3.0)
+    }
+    // Terrace lamps on every structure (destructible, 0013).
+    if n + 12 < MAX_BODIES {
+        n = build_lamp(mut s, n, -12.6, -3.4, 0.35, 2.6)
+        n = build_lamp(mut s, n, -12.6, 3.4, 0.35, 2.6)
+    }
+    n
+}

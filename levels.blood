@@ -1,0 +1,114 @@
+// Canon Blood — Level reset/init: bond creation, arming cache, spawn state.
+// Module split 0017 (see REFACTOR-PLAN.md). Same namespace:
+// sibling files share private helpers by short name.
+
+namespace canon_blood
+
+pub fn reset(mut s: State, level: f32) {
+    // Armed weld thresholds survive a same-level restart: the authored
+    // house and bond creation order are deterministic, so records
+    // realign and the arming settle only runs on first init / level
+    // switch (cache key = level + bond count, header[22..25]).
+    let cache_valid = if s.header[24] == level { s.header[22] } else { 0.0 }
+    let cached_nb = s.header[23]
+    for i in 0..32 {
+        s.header[i] = 0.0
+    }
+    s.header[22] = cache_valid
+    s.header[23] = cached_nb
+    s.header[24] = level
+    s.header[25] = level
+    s.header[1] = 0.0
+    s.header[2] = 13.0
+    s.header[3] = 30.0
+    s.header[4] = 9999.0
+    s.header[9] = 123456789.0
+    s.header[11] = 1.0
+    s.header[21] = 1.0
+    for i in 0..24576 {
+        s.bodies[i] = 0.0
+    }
+    for i in 0..1280 {
+        s.balls[i] = 0.0
+    }
+    for i in 0..48 {
+        s.rings[i] = 0.0
+    }
+    for i in 0..212992 {
+        s.particles[i] = 0.0
+    }
+    let n = if is_photo(level) { build_level2(mut s) } else if is_florida(level) { build_level1(mut s) } else { build_campaign(mut s, level) }
+    s.header[6] = n.to_f32()
+    s.header[16] = n.to_f32()
+    s.header[17] = 0.0
+    // Welds between near neighbours (breakable constraints, typed by
+    // the body-kind pair). Thresholds start at the kind floor and are
+    // armed from measured standing load by arm_bonds below.
+    if cache_valid <= 0.0 {
+        for i in 0..49152 {
+            s.bonds[i] = 0.0
+        }
+    }
+    let nb: u64 = 0
+    for i in 0..n {
+        let oi = i * BODY_STRIDE
+        for j in (i + 1)..n {
+            if nb >= MAX_BONDS {
+                break
+            }
+            let oj = j * BODY_STRIDE
+            let dx = s.bodies[oj + 0] - s.bodies[oi + 0]
+            let dy = s.bodies[oj + 1] - s.bodies[oi + 1]
+            let dz = s.bodies[oj + 2] - s.bodies[oi + 2]
+            let d2 = dx * dx + dy * dy + dz * dz
+            // Cap reach so long members (trusses, floor panels) do not
+            // weld to everything within metres; trim is decorative and
+            // gets no welds (it rests against the wall, falls with it).
+            let reach = (s.bodies[oi + 15] + s.bodies[oj + 15]) * 0.72
+            let trim_pair = s.bodies[oi + 13] == KIND_TRIM || s.bodies[oj + 13] == KIND_TRIM
+            // Barrels are free-standing (0014): welding a propane tank
+            // to the wall made indoor barrels part of the structure.
+            let barrel_pair = s.bodies[oi + 13] == KIND_BARREL || s.bodies[oj + 13] == KIND_BARREL
+            if !trim_pair && !barrel_pair && d2 < reach * reach && d2 > 0.0001 {
+                let bo = nb * BOND_STRIDE
+                let min_y = if s.bodies[oi + 1] < s.bodies[oj + 1] { s.bodies[oi + 1] } else { s.bodies[oj + 1] }
+                let wk = weld_kind_for(s.bodies[oi + 13], s.bodies[oj + 13], min_y)
+                s.bonds[bo + 0] = i.to_f32()
+                s.bonds[bo + 1] = j.to_f32()
+                s.bonds[bo + 2] = dx
+                s.bonds[bo + 3] = dy
+                s.bonds[bo + 4] = dz
+                s.bonds[bo + 5] = 0.0
+                s.bonds[bo + 6] = 1.0
+                s.bonds[bo + 7] = wk
+                if cache_valid <= 0.0 {
+                    s.bonds[bo + 8] = weld_floor(wk)
+                    s.bonds[bo + 9] = weld_floor(wk)
+                    s.bonds[bo + 10] = 0.0
+                }
+                s.bonds[bo + 11] = 0.0
+                nb += 1
+            }
+        }
+    }
+    s.header[19] = nb.to_f32()
+    if cache_valid > 0.0 && nb.to_f32() == cached_nb {
+        // Thresholds already armed and realigned; nothing to settle.
+        s.header[22] = 1.0
+    } else {
+        if cache_valid > 0.0 {
+            // Bond count changed: cached loads no longer align.
+            for bi in 0..nb {
+                s.bonds[bi * BOND_STRIDE + 10] = 0.0
+            }
+        }
+        arm_bonds(mut s)
+        s.header[22] = 1.0
+        s.header[23] = nb.to_f32()
+    }
+}
+
+@export("cb_init")
+pub fn cb_init(mut s: State) {
+    reset(mut s, 1.0)
+}

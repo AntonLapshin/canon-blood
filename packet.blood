@@ -1,0 +1,586 @@
+// Canon Blood — Materials, scenery detail, frame-packet generation.
+// Module split 0017 (see REFACTOR-PLAN.md). Same namespace:
+// sibling files share private helpers by short name.
+
+namespace canon_blood
+
+// ------------------------------------------------------------------
+// Frame packet generation
+// ------------------------------------------------------------------
+
+fn emit_instance(mut p: Packet, mut counts: [u64; 6], mesh: f32, x: f32, y: f32, z: f32, sx: f32, sy: f32, sz: f32, qx: f32, qy: f32, qz: f32, qw: f32, r: f32, g: f32, b: f32, a: f32, mat: f32) {
+    let total = counts[0] + counts[1] + counts[2] + counts[3] + counts[4] + counts[5]
+    if total >= MAX_INSTANCES {
+        return
+    }
+    // Instances grouped by mesh kind in fixed regions (0011 rebalance:
+    // box was 511/512 full; two-story Level 2 needs the box room).
+    // Regions: box 1536, sphere 512, cylinder 512, cone 256,
+    // plane 128, ring 128 = 3072. Host offsets must match.
+    let kind_idx = mesh.to_u64()
+    let cap = if kind_idx == 0 { 1536 } else if kind_idx == 1 { 512 } else if kind_idx == 2 { 512 } else if kind_idx == 3 { 256 } else { 128 }
+    if counts[kind_idx] >= cap {
+        return
+    }
+    let region_base = if kind_idx == 0 { 0 } else if kind_idx == 1 { 1536 } else if kind_idx == 2 { 2048 } else if kind_idx == 3 { 2560 } else if kind_idx == 4 { 2816 } else { 2944 }
+    let slot = region_base + counts[kind_idx]
+    counts[kind_idx] += 1
+    let o = slot * INSTANCE_STRIDE
+    p.instances[o + 0] = x
+    p.instances[o + 1] = y
+    p.instances[o + 2] = z
+    p.instances[o + 3] = sx
+    p.instances[o + 4] = sy
+    p.instances[o + 5] = sz
+    p.instances[o + 6] = qx
+    p.instances[o + 7] = qy
+    p.instances[o + 8] = qz
+    p.instances[o + 9] = qw
+    p.instances[o + 10] = r
+    p.instances[o + 11] = g
+    p.instances[o + 12] = b
+    p.instances[o + 13] = a
+    p.instances[o + 14] = mesh
+    p.instances[o + 15] = mat
+}
+
+fn body_color(kind: f32, flash: f32, idx: u64, chapter: f32, mut out: [f32; 4]) {
+    if kind == KIND_WOOD {
+        out[0] = 0.66
+        out[1] = 0.48
+        out[2] = 0.30
+        out[3] = 1.0
+    } else if kind == KIND_GLASS {
+        out[0] = 0.55
+        out[1] = 0.80
+        out[2] = 0.92
+        out[3] = 0.5
+    } else if kind == KIND_BLOCK {
+        // Warm Florida stucco paint
+        out[0] = 0.92
+        out[1] = 0.84
+        out[2] = 0.68
+        out[3] = 1.0
+    } else if kind == KIND_TILE {
+        // Terracotta concrete roof tile
+        out[0] = 0.72
+        out[1] = 0.38
+        out[2] = 0.24
+        out[3] = 1.0
+    } else if kind == KIND_DRYWALL {
+        out[0] = 0.93
+        out[1] = 0.91
+        out[2] = 0.86
+        out[3] = 1.0
+    } else if kind == KIND_FABRIC {
+        out[0] = 0.42
+        out[1] = 0.55
+        out[2] = 0.66
+        out[3] = 1.0
+    } else if kind == KIND_METAL {
+        out[0] = 0.62
+        out[1] = 0.66
+        out[2] = 0.70
+        out[3] = 1.0
+    } else if kind == KIND_BARREL {
+        out[0] = 0.78
+        out[1] = 0.22
+        out[2] = 0.16
+        out[3] = 1.0
+    } else if kind == KIND_BLOCK_GRAY {
+        // Light warm-gray stucco (photo house)
+        out[0] = 0.87
+        out[1] = 0.85
+        out[2] = 0.81
+        out[3] = 1.0
+    } else if kind == KIND_TILE_GRAY {
+        out[0] = 0.58
+        out[1] = 0.59
+        out[2] = 0.61
+        out[3] = 1.0
+    } else if kind == KIND_DOOR {
+        // Coral entry door
+        out[0] = 0.78
+        out[1] = 0.32
+        out[2] = 0.24
+        out[3] = 1.0
+    } else if kind == KIND_SHUTTER {
+        out[0] = 0.24
+        out[1] = 0.25
+        out[2] = 0.27
+        out[3] = 1.0
+    } else if kind == KIND_TRIM {
+        out[0] = 0.95
+        out[1] = 0.94
+        out[2] = 0.92
+        out[3] = 1.0
+    } else if kind == KIND_GARAGE {
+        // Taupe/greige garage door panels
+        out[0] = 0.68
+        out[1] = 0.63
+        out[2] = 0.55
+        out[3] = 1.0
+    } else if kind == KIND_GLASS_GRID {
+        out[0] = 0.42
+        out[1] = 0.58
+        out[2] = 0.68
+        out[3] = 0.72
+    } else if kind == KIND_LAMP_POST || kind == KIND_LAMP_CAP {
+        out[0] = 0.16
+        out[1] = 0.17
+        out[2] = 0.19
+        out[3] = 1.0
+    } else if kind == KIND_LAMP_HEAD {
+        // Warm glowing lantern glass
+        out[0] = 1.30
+        out[1] = 1.02
+        out[2] = 0.66
+        out[3] = 0.95
+    } else {
+        out[0] = 0.8
+        out[1] = 0.78
+        out[2] = 0.74
+        out[3] = 1.0
+    }
+    // Chapter palette remap (0016): same kinds, different scene.
+    // Desert: adobe/sand/clay. Port: blue-gray concrete, rust.
+    if chapter > 0.5 && chapter < 1.5 {
+        if kind == KIND_BLOCK { out[0] = 0.80; out[1] = 0.60; out[2] = 0.42 }
+        else if kind == KIND_BLOCK_GRAY { out[0] = 0.88; out[1] = 0.74; out[2] = 0.55 }
+        else if kind == KIND_TILE || kind == KIND_TILE_GRAY { out[0] = 0.62; out[1] = 0.34; out[2] = 0.22 }
+        else if kind == KIND_WOOD { out[0] = 0.55; out[1] = 0.40; out[2] = 0.26 }
+        else if kind == KIND_DRYWALL { out[0] = 0.85; out[1] = 0.76; out[2] = 0.62 }
+    } else if chapter > 1.5 {
+        if kind == KIND_BLOCK { out[0] = 0.55; out[1] = 0.60; out[2] = 0.66 }
+        else if kind == KIND_BLOCK_GRAY { out[0] = 0.68; out[1] = 0.70; out[2] = 0.72 }
+        else if kind == KIND_TILE || kind == KIND_TILE_GRAY { out[0] = 0.52; out[1] = 0.37; out[2] = 0.30 }
+        else if kind == KIND_WOOD { out[0] = 0.50; out[1] = 0.44; out[2] = 0.38 }
+        else if kind == KIND_METAL && hash01(idx.to_f32() * 3.71) < 0.35 { out[0] = 0.62; out[1] = 0.42; out[2] = 0.30 }
+    }
+    // Stable per-piece variation baked from the body index (does not
+    // change as the piece moves, unlike a world-position hash).
+    let var = 0.90 + hash01(idx.to_f32() * 12.9898) * 0.20
+    let warm = 0.97 + hash01(idx.to_f32() * 78.233) * 0.06
+    // Faint warm tint only (0012): flash * 0.7 whitened whole pieces
+    // on every hit — half of the "white splash" Anton flagged.
+    out[0] = clampf(out[0] * var * warm + flash * 0.10, 0.0, 1.6)
+    out[1] = clampf(out[1] * var + flash * 0.06, 0.0, 1.6)
+    out[2] = clampf(out[2] * var / warm + flash * 0.02, 0.0, 1.6)
+}
+
+fn slab_glow_y() -> f32 { 2.42 }
+
+fn build_packet(mut s: State, mut p: Packet) {
+    let counts: [u64; 6] = [0, 0, 0, 0, 0, 0]
+    let t = s.header[0]
+    let ch = chapter_of(s.header[25])
+    // Sea + island, per chapter scene (0016): Florida water/grass,
+    // desert sand plain/mesa rock, port dark water/concrete apron.
+    if ch < 0.5 {
+        emit_instance(mut p, mut counts, MESH_PLANE, 0.0, SEA_Y, 0.0, 340.0, 1.0, 340.0, 0.0, 0.0, 0.0, 1.0, 0.04, 0.25, 0.44, 0.94, MAT_WATER)
+        emit_instance(mut p, mut counts, MESH_CYLINDER, 0.0, -1.85, 0.0, 31.6, 3.4, 22.1, 0.0, 0.0, 0.0, 1.0, 0.45, 0.38, 0.30, 1.0, MAT_ROCK)
+        emit_instance(mut p, mut counts, MESH_CYLINDER, 0.0, 0.02, 0.0, 31.0, 0.4, 21.5, 0.0, 0.0, 0.0, 1.0, 0.23, 0.47, 0.23, 1.0, MAT_GRASS)
+    } else if ch < 1.5 {
+        emit_instance(mut p, mut counts, MESH_PLANE, 0.0, SEA_Y + 0.9, 0.0, 340.0, 1.0, 340.0, 0.0, 0.0, 0.0, 1.0, 0.78, 0.63, 0.43, 1.0, MAT_PLAIN)
+        emit_instance(mut p, mut counts, MESH_CYLINDER, 0.0, -1.85, 0.0, 31.6, 3.4, 22.1, 0.0, 0.0, 0.0, 1.0, 0.62, 0.44, 0.32, 1.0, MAT_ROCK)
+        emit_instance(mut p, mut counts, MESH_CYLINDER, 0.0, 0.02, 0.0, 31.0, 0.4, 21.5, 0.0, 0.0, 0.0, 1.0, 0.80, 0.65, 0.45, 1.0, MAT_PLAIN)
+        // Distant mesas on the horizon.
+        for mi in 0..5 {
+            // Behind the structure only, hazy and low.
+            let mx = 62.0 + mi.to_f32() * 16.0
+            let mz = -64.0 + mi.to_f32() * 32.0
+            let mh = 6.0 + (mi % 3).to_f32() * 2.5
+            if absf(mz) > 14.0 {
+                emit_instance(mut p, mut counts, MESH_BOX, mx, mh * 0.5 - 3.6, mz, 34.0, mh, 20.0, 0.0, 0.0, 0.0, 1.0, 0.74, 0.56, 0.43, 1.0, MAT_ROCK)
+                emit_instance(mut p, mut counts, MESH_BOX, mx + 4.0, mh - 3.4, mz, 20.0, mh * 0.55, 14.0, 0.0, 0.0, 0.0, 1.0, 0.70, 0.51, 0.39, 1.0, MAT_ROCK)
+            }
+        }
+        // Cacti + dry rocks around the yard.
+        for ci in 0..10 {
+            let cx2 = -13.0 + hash01(ci.to_f32() * 6.13) * 28.0
+            let cz2 = if ci % 2 == 0 { 8.2 + hash01(ci.to_f32() * 3.7) * 2.4 } else { -8.2 - hash01(ci.to_f32() * 3.7) * 2.4 }
+            let chh = 1.5 + hash01(ci.to_f32() * 9.1) * 1.1
+            emit_instance(mut p, mut counts, MESH_CYLINDER, cx2, 0.22 + chh * 0.5, cz2, 0.42, chh, 0.42, 0.0, 0.0, 0.0, 1.0, 0.24, 0.48, 0.28, 1.0, MAT_LEAF)
+            emit_instance(mut p, mut counts, MESH_CYLINDER, cx2 + 0.42, 0.22 + chh * 0.72, cz2, 0.26, chh * 0.42, 0.26, 0.0, 0.0, 0.0, 1.0, 0.24, 0.48, 0.28, 1.0, MAT_LEAF)
+            emit_instance(mut p, mut counts, MESH_CYLINDER, cx2 + 0.24, 0.22 + chh * 0.55, cz2, 0.44, 0.24, 0.24, 0.0, 0.0, sinf(1.5708 / 2.0), cosf(1.5708 / 2.0), 0.24, 0.48, 0.28, 1.0, MAT_LEAF)
+            emit_instance(mut p, mut counts, MESH_CONE, cx2 + 1.3, 0.45, cz2 + 0.8, 0.9, 0.8, 0.9, 0.0, 0.0, 0.0, 1.0, 0.66, 0.52, 0.40, 1.0, MAT_ROCK)
+        }
+    } else {
+        emit_instance(mut p, mut counts, MESH_PLANE, 0.0, SEA_Y, 0.0, 340.0, 1.0, 340.0, 0.0, 0.0, 0.0, 1.0, 0.05, 0.16, 0.26, 0.94, MAT_WATER)
+        emit_instance(mut p, mut counts, MESH_CYLINDER, 0.0, -1.85, 0.0, 31.6, 3.4, 22.1, 0.0, 0.0, 0.0, 1.0, 0.36, 0.37, 0.39, 1.0, MAT_ROCK)
+        emit_instance(mut p, mut counts, MESH_CYLINDER, 0.0, 0.02, 0.0, 31.0, 0.4, 21.5, 0.0, 0.0, 0.0, 1.0, 0.42, 0.44, 0.46, 1.0, MAT_CONCRETE)
+        // Distant port silhouettes: warehouses + crane gantries.
+        for mi in 0..4 {
+            let mx = 68.0 + mi.to_f32() * 18.0
+            let mz = -58.0 + mi.to_f32() * 36.0
+            if absf(mz) > 16.0 {
+                emit_instance(mut p, mut counts, MESH_BOX, mx, 1.0, mz, 26.0, 10.0, 18.0, 0.0, 0.0, 0.0, 1.0, 0.48, 0.54, 0.62, 1.0, MAT_PLAIN)
+                emit_instance(mut p, mut counts, MESH_BOX, mx - 7.0, 6.5, mz, 0.9, 15.0, 0.9, 0.0, 0.0, 0.0, 1.0, 0.42, 0.47, 0.54, 1.0, MAT_METAL)
+                emit_instance(mut p, mut counts, MESH_BOX, mx + 3.0, 13.5, mz, 22.0, 0.9, 0.9, 0.0, 0.0, 0.0, 1.0, 0.42, 0.47, 0.54, 1.0, MAT_METAL)
+            }
+        }
+        // Scenery container stacks at the apron edges.
+        for ci in 0..8 {
+            let cx2 = -6.0 + ci.to_f32() * 3.1
+            let cz2 = if ci % 2 == 0 { 9.3 } else { -9.3 }
+            let cr = if ci % 3 == 0 { 0.62 } else if ci % 3 == 1 { 0.30 } else { 0.28 }
+            let cg = if ci % 3 == 0 { 0.42 } else if ci % 3 == 1 { 0.48 } else { 0.36 }
+            let cb = if ci % 3 == 0 { 0.30 } else if ci % 3 == 1 { 0.52 } else { 0.55 }
+            emit_instance(mut p, mut counts, MESH_BOX, cx2, 0.85, cz2, 2.7, 1.25, 1.35, 0.0, 0.0, 0.0, 1.0, cr, cg, cb, 1.0, MAT_METAL)
+            if ci % 2 == 0 {
+                emit_instance(mut p, mut counts, MESH_BOX, cx2 + 0.3, 2.1, cz2, 2.7, 1.25, 1.35, 0.0, 0.0, 0.0, 1.0, cb, cr, cg, 1.0, MAT_METAL)
+            }
+        }
+    }
+    // House slab, driveway, road, sidewalk (Level 2: paver driveway
+    // and walkway like the photo, mulch beds along the front)
+    let lvl2 = is_photo(s.header[25])
+    let slab_r = if ch < 0.5 { 0.72 } else if ch < 1.5 { 0.82 } else { 0.55 }
+    let slab_g = if ch < 0.5 { 0.70 } else if ch < 1.5 { 0.68 } else { 0.57 }
+    let slab_b = if ch < 0.5 { 0.66 } else if ch < 1.5 { 0.52 } else { 0.60 }
+    emit_instance(mut p, mut counts, MESH_BOX, 8.3, 0.17, 0.0, 9.6, 0.36, 12.2, 0.0, 0.0, 0.0, 1.0, slab_r, slab_g, slab_b, 1.0, MAT_CONCRETE)
+    if lvl2 {
+        // Paver driveway to the garage + paver walkway to the entry
+        emit_instance(mut p, mut counts, MESH_BOX, 0.0, 0.14, -3.0, 7.6, 0.30, 4.9, 0.0, 0.0, 0.0, 1.0, 0.78, 0.76, 0.72, 1.0, MAT_PAVER)
+        emit_instance(mut p, mut counts, MESH_BOX, 1.6, 0.14, 0.65, 7.6, 0.30, 1.7, 0.0, 0.0, 0.0, 1.0, 0.78, 0.76, 0.72, 1.0, MAT_PAVER)
+        // Mulch beds: right front + along garage + entry
+        emit_instance(mut p, mut counts, MESH_BOX, 4.35, 0.26, 3.55, 2.3, 0.22, 3.9, 0.0, 0.0, 0.0, 1.0, 0.30, 0.22, 0.16, 1.0, MAT_MULCH)
+        emit_instance(mut p, mut counts, MESH_BOX, 2.9, 0.26, -3.05, 1.1, 0.22, 4.3, 0.0, 0.0, 0.0, 1.0, 0.30, 0.22, 0.16, 1.0, MAT_MULCH)
+        emit_instance(mut p, mut counts, MESH_BOX, 4.6, 0.26, 0.65, 1.6, 0.22, 1.9, 0.0, 0.0, 0.0, 1.0, 0.30, 0.22, 0.16, 1.0, MAT_MULCH)
+        // Shrubs + ornamental grasses in the mulch
+        for bi in 0..9 {
+            let bz = 1.9 + bi.to_f32() * 0.42
+            let bx = 4.0 + hash01(bi.to_f32() * 3.3) * 1.1
+            let bs = 0.55 + hash01(bi.to_f32() * 7.1) * 0.5
+            emit_instance(mut p, mut counts, MESH_SPHERE, bx, 0.55, bz, bs, bs * 0.8, bs, 0.0, 0.0, 0.0, 1.0, 0.20, 0.46, 0.22, 1.0, MAT_LEAF)
+            emit_instance(mut p, mut counts, MESH_CONE, bx - 0.55, 0.55, bz + 0.18, 0.34, 0.72, 0.34, 0.0, 0.0, 0.0, 1.0, 0.38, 0.58, 0.30, 1.0, MAT_LEAF)
+        }
+        for bi in 0..6 {
+            let bz = -4.8 + bi.to_f32() * 0.72
+            emit_instance(mut p, mut counts, MESH_SPHERE, 2.9, 0.52, bz, 0.62, 0.5, 0.62, 0.0, 0.0, 0.0, 1.0, 0.24, 0.50, 0.24, 1.0, MAT_LEAF)
+        }
+        // Young staked tree (right) + lamp post
+        emit_instance(mut p, mut counts, MESH_CYLINDER, 1.7, 1.7, 7.0, 0.16, 3.4, 0.16, 0.0, 0.0, sinf(0.04), cosf(0.04), 0.42, 0.34, 0.26, 1.0, MAT_WOOD)
+        emit_instance(mut p, mut counts, MESH_CYLINDER, 1.15, 1.05, 6.55, 0.09, 2.5, 0.09, sinf(0.32), 0.0, sinf(-0.42), cosf(0.5), 0.55, 0.44, 0.30, 1.0, MAT_WOOD)
+        for li in 0..6 {
+            let la = li.to_f32() * 1.047
+            emit_instance(mut p, mut counts, MESH_SPHERE, 1.85 + cosf(la) * 0.85, 3.9 + hash01(li.to_f32() * 4.7) * 0.9, 7.0 + sinf(la) * 0.85, 1.35, 1.15, 1.35, 0.0, 0.0, 0.0, 1.0, 0.30, 0.55, 0.28, 1.0, MAT_LEAF)
+        }
+        // Yard lamp post is a destructible body now (0013).
+        // Lantern glows by garage + entry doors
+        emit_instance(mut p, mut counts, MESH_SPHERE, 3.38, slab_glow_y(), -4.85, 0.30, 0.38, 0.30, 0.0, 0.0, 0.0, 1.0, 1.35, 0.95, 0.50, 0.9, MAT_PLAIN)
+        emit_instance(mut p, mut counts, MESH_SPHERE, 5.38, slab_glow_y(), 1.55, 0.30, 0.38, 0.30, 0.0, 0.0, 0.0, 1.0, 1.35, 0.95, 0.50, 0.9, MAT_PLAIN)
+        // (0013: neighbour-house silhouettes removed — at z=+-12.5
+        // they sat beyond the island in the sea and read as concrete
+        // blocks in the water. Only island/sea/sky out there now.)
+    } else {
+        emit_instance(mut p, mut counts, MESH_BOX, 0.0, 0.13, -3.4, 7.4, 0.3, 3.6, 0.0, 0.0, 0.0, 1.0, 0.68, 0.67, 0.64, 1.0, MAT_CONCRETE)
+    }
+    emit_instance(mut p, mut counts, MESH_BOX, -4.4, 0.1, 0.0, 3.0, 0.22, 21.0, 0.0, 0.0, 0.0, 1.0, 0.30, 0.30, 0.33, 1.0, MAT_CONCRETE)
+    emit_instance(mut p, mut counts, MESH_BOX, -2.55, 0.14, 0.0, 0.8, 0.26, 21.0, 0.0, 0.0, 0.0, 1.0, 0.78, 0.76, 0.72, 1.0, MAT_CONCRETE)
+    // Palm trees (curved trunk segments + frond cones)
+    for pi in 0..5 {
+        if ch > 0.5 { continue }
+        if lvl2 && (pi == 0 || pi == 4) { continue }
+        let px = if pi == 0 { 2.2 } else if pi == 1 { 3.4 } else if pi == 2 { 13.8 } else if pi == 3 { 14.6 } else { -1.5 }
+        let pz = if pi == 0 { 6.8 } else if pi == 1 { -7.4 } else if pi == 2 { 6.4 } else if pi == 3 { -5.8 } else { 8.6 }
+        let lean = if pi % 2 == 0 { 0.09 } else { -0.07 }
+        for seg in 0..5 {
+            let f = seg.to_f32()
+            emit_instance(mut p, mut counts, MESH_CYLINDER, px + lean * f * f * 0.32, 0.8 + f * 1.05, pz, 0.42 - f * 0.045, 1.15, 0.42 - f * 0.045, 0.0, 0.0, sinf(lean * (0.4 + f * 0.22)), cosf(lean * (0.4 + f * 0.22)), 0.55, 0.46, 0.36, 1.0, MAT_WOOD)
+        }
+        let top_x = px + lean * 5.1
+        let top_y = 6.1
+        for fi in 0..7 {
+            let a = fi.to_f32() * 0.8976 + pi.to_f32()
+            let fx = top_x + cosf(a) * 1.35
+            let fz = pz + sinf(a) * 1.35
+            emit_instance(mut p, mut counts, MESH_CONE, fx, top_y - 0.35, fz, 0.55, 3.1, 0.16, sinf(0.9) * sinf(a), 0.0, -sinf(0.9) * cosf(a), cosf(0.9), 0.20, 0.52, 0.24, 1.0, MAT_PALM)
+        }
+        emit_instance(mut p, mut counts, MESH_SPHERE, top_x, top_y - 0.15, pz, 0.55, 0.5, 0.55, 0.0, 0.0, 0.0, 1.0, 0.45, 0.36, 0.22, 1.0, MAT_WOOD)
+    }
+    // Hedges + bushes along the front (Level 1)
+    for bi in 0..7 {
+        if lvl2 || ch > 0.5 { continue }
+        let bz = -5.4 + bi.to_f32() * 1.8
+        if bz > -5.0 && bz < -1.6 { continue }
+        emit_instance(mut p, mut counts, MESH_SPHERE, 3.55, 0.62, bz, 1.15, 0.95, 1.5, 0.0, 0.0, 0.0, 1.0, 0.22, 0.48, 0.24, 1.0, MAT_LEAF)
+    }
+    // Mailbox by the road
+    if !lvl2 && ch < 0.5 {
+    emit_instance(mut p, mut counts, MESH_BOX, -3.9, 0.65, 3.4, 0.12, 1.3, 0.12, 0.0, 0.0, 0.0, 1.0, 0.4, 0.32, 0.22, 1.0, MAT_WOOD)
+    emit_instance(mut p, mut counts, MESH_BOX, -3.9, 1.42, 3.4, 0.62, 0.34, 0.34, 0.0, 0.0, 0.0, 1.0, 0.18, 0.20, 0.24, 1.0, MAT_METAL)
+    }
+    // Yard life: grass tufts (cones), flowers (spheres), stepping
+    // stones (cylinders) — deliberately not boxes, that instance
+    // region is nearly full (511/512). Deterministic scatter, stable
+    // across frames; tufts sway slightly.
+    for gi in 0..170 {
+        let gx = -14.5 + hash01(gi.to_f32() * 3.71) * 30.0
+        let gz = -10.0 + hash01(gi.to_f32() * 9.13) * 20.0
+        let in_slab = gx > 3.2 && gx < 13.4 && gz > -6.4 && gz < 6.4
+        let in_drive = gx > -3.9 && gx < 3.9 && gz > -5.4 && gz < -1.4
+        let in_road = gx > -6.1 && gx < -2.7
+        let ex = gx / 30.0
+        let ez = gz / 20.5
+        if ch < 1.5 && !in_slab && !in_drive && !in_road && ex * ex + ez * ez < 0.92 {
+            let gh = 0.34 + hash01(gi.to_f32() * 5.37) * 0.3
+            let sway = sinf(t * 1.7 + gi.to_f32() * 1.31) * 0.06
+            let gvar = 0.85 + hash01(gi.to_f32() * 7.77) * 0.35
+            // Desert tufts: dry straw colour, half density.
+            let dry = ch > 0.5
+            if !dry || gi % 2 == 0 {
+                emit_instance(mut p, mut counts, MESH_CONE, gx, 0.22 + gh * 0.5, gz, 0.3, gh, 0.3, 0.0, 0.0, sinf(sway), cosf(sway), if dry { 0.62 * gvar } else { 0.20 * gvar }, if dry { 0.52 * gvar } else { 0.46 * gvar }, if dry { 0.30 * gvar } else { 0.20 * gvar }, 1.0, MAT_LEAF)
+            }
+        }
+    }
+    for fi in 0..42 {
+        let fx = -12.0 + hash01(fi.to_f32() * 4.19 + 40.0) * 26.0
+        let fz = -9.0 + hash01(fi.to_f32() * 6.71 + 40.0) * 18.0
+        let in_slab = fx > 3.2 && fx < 13.4 && fz > -6.4 && fz < 6.4
+        let in_drive = fx > -3.9 && fx < 3.9 && fz > -5.4 && fz < -1.4
+        let in_road = fx > -6.1 && fx < -2.7
+        if ch < 0.5 && !in_slab && !in_drive && !in_road {
+            let pick = fi % 3
+            let fr = if pick == 0 { 0.95 } else if pick == 1 { 0.98 } else { 0.96 }
+            let fg = if pick == 0 { 0.45 } else if pick == 1 { 0.78 } else { 0.94 }
+            let fb = if pick == 0 { 0.62 } else if pick == 1 { 0.25 } else { 0.90 }
+            emit_instance(mut p, mut counts, MESH_SPHERE, fx, 0.48, fz, 0.17, 0.17, 0.17, 0.0, 0.0, 0.0, 1.0, fr, fg, fb, 1.0, MAT_PLAIN)
+            emit_instance(mut p, mut counts, MESH_CONE, fx, 0.36, fz, 0.2, 0.34, 0.2, 0.0, 0.0, 0.0, 1.0, 0.22, 0.48, 0.22, 1.0, MAT_LEAF)
+        }
+    }
+    for si in 0..6 {
+        if lvl2 || ch > 0.5 { continue }
+        let sx = -2.1 + si.to_f32() * 1.02
+        emit_instance(mut p, mut counts, MESH_CYLINDER, sx, 0.30, 1.8 + sinf(si.to_f32() * 2.1) * 0.14, 0.78, 0.14, 0.62, 0.0, 0.0, 0.0, 1.0, 0.74, 0.71, 0.66, 1.0, MAT_CONCRETE)
+    }
+    // Cannon terrace + carriage + barrel (barrel pitches with elevation,
+    // yaws with azimuth; recoil slides it back)
+    emit_instance(mut p, mut counts, MESH_CYLINDER, CANNON_X, 0.22, 0.0, 4.6, 0.45, 4.6, 0.0, 0.0, 0.0, 1.0, 0.55, 0.54, 0.52, 1.0, MAT_STONE)
+    let az = s.header[1] * 0.01745329
+    let el = s.header[2] * 0.01745329
+    let recoil = s.header[7] * 0.55
+    let dir: [f32; 3] = [0.0, 0.0, 0.0]
+    aim_dir(s.header[1], s.header[2], mut dir)
+    let bx = CANNON_X + dir[0] * (0.9 - recoil)
+    let by = PIVOT_Y + dir[1] * (0.9 - recoil)
+    let bz = dir[2] * (0.9 - recoil)
+    // Barrel quaternion: yaw about Y then pitch about Z (cylinder axis = Y,
+    // rotate -90deg about Z to point +X, then pitch/yaw).
+    let qy: [f32; 4] = [0.0, sinf(-az / 2.0), 0.0, cosf(-az / 2.0)]
+    let qz: [f32; 4] = [0.0, 0.0, sinf((el - 1.5708) / 2.0), cosf((el - 1.5708) / 2.0)]
+    let qb: [f32; 4] = [0.0, 0.0, 0.0, 1.0]
+    quat_mul(qy[0], qy[1], qy[2], qy[3], qz[0], qz[1], qz[2], qz[3], mut qb)
+    emit_instance(mut p, mut counts, MESH_CYLINDER, bx, by, bz, 0.62, 3.4, 0.62, qb[0], qb[1], qb[2], qb[3], 0.23, 0.24, 0.28, 1.0, MAT_METAL)
+    emit_instance(mut p, mut counts, MESH_SPHERE, CANNON_X - dir[0] * (0.85 + recoil), PIVOT_Y - dir[1] * 0.85, -dir[2] * (0.85 + recoil), 0.72, 0.72, 0.72, 0.0, 0.0, 0.0, 1.0, 0.30, 0.26, 0.22, 1.0, MAT_METAL)
+    // Carriage cheeks + wheels
+    let side_x = -sinf(az)
+    let side_z = cosf(az)
+    for side in 0..2 {
+        let sgn = if side == 0 { -1.0 } else { 1.0 }
+        emit_instance(mut p, mut counts, MESH_BOX, CANNON_X + side_x * 0.75 * sgn, 1.15, side_z * 0.75 * sgn, 2.4, 1.5, 0.28, 0.0, sinf(-az / 2.0), 0.0, cosf(-az / 2.0), 0.48, 0.33, 0.20, 1.0, MAT_WOOD)
+        emit_instance(mut p, mut counts, MESH_CYLINDER, CANNON_X - 0.5 + side_x * 0.95 * sgn, 0.85, side_z * 0.95 * sgn, 1.7, 0.24, 1.7, sinf(1.5708 / 2.0) * cosf(az), 0.0, sinf(1.5708 / 2.0) * sinf(az), cosf(1.5708 / 2.0), 0.40, 0.28, 0.17, 1.0, MAT_WOOD)
+    }
+    // Barrel reinforcing rings + breech knob
+    for ring_i in 0..3 {
+        let along = -0.9 + ring_i.to_f32() * 1.15
+        emit_instance(mut p, mut counts, MESH_CYLINDER, bx + dir[0] * along, by + dir[1] * along, bz + dir[2] * along, 0.74, 0.22, 0.74, qb[0], qb[1], qb[2], qb[3], 0.42, 0.34, 0.20, 1.0, MAT_GOLD)
+    }
+    // Terrace lamps are destructible bodies now (0013).
+    // Muzzle flash glow
+    if s.header[14] > 0.05 {
+        let fx = CANNON_X + dir[0] * 2.8
+        let fy = PIVOT_Y + dir[1] * 2.8
+        let fz = dir[2] * 2.8
+        let fs = 1.6 * s.header[14] + 0.4
+        emit_instance(mut p, mut counts, MESH_SPHERE, fx, fy, fz, fs, fs, fs, 0.0, 0.0, 0.0, 1.0, 1.8, 1.15, 0.45, 0.85, MAT_PLAIN)
+    }
+    // Scenery: pines, lanterns, spare balls, clouds
+    for i in 0..14 {
+        if ch > 0.5 { continue }
+        let a = i.to_f32() * 2.39996
+        let rad = 15.5 + (i % 5).to_f32() * 1.6
+        let x = cosf(a) * rad - 2.0
+        let z = sinf(a) * rad * 0.62
+        let tex = x / 31.0
+        let tez = z / 21.5
+        if absf(z) > 8.5 && x > -6.0 && tex * tex + tez * tez < 0.82 {
+            let h = 2.1 + (i % 4).to_f32() * 0.45
+            emit_instance(mut p, mut counts, MESH_CYLINDER, x, h * 0.22, z, 0.32, h * 0.45, 0.32, 0.0, 0.0, 0.0, 1.0, 0.40, 0.28, 0.18, 1.0, MAT_WOOD)
+            emit_instance(mut p, mut counts, MESH_CONE, x, h * 0.45 + h * 0.30, z, 2.3, h * 0.62, 2.3, 0.0, 0.0, 0.0, 1.0, 0.16, 0.42, 0.22, 1.0, MAT_LEAF)
+            emit_instance(mut p, mut counts, MESH_CONE, x, h * 0.45 + h * 0.58, z, 1.6, h * 0.5, 1.6, 0.0, 0.0, 0.0, 1.0, 0.20, 0.50, 0.26, 1.0, MAT_LEAF)
+        }
+    }
+    // (0012: gray rock ellipsoids in the water removed — they read
+    // as concrete blocks floating left/right of the island.)
+    for i in 0..6 {
+        let cx = -34.0 + i.to_f32() * 15.0 + sinf(t * 0.05 + i.to_f32()) * 2.0
+        let cy = 17.0 + (i % 3).to_f32() * 3.0
+        let cz = -26.0 + (i % 4).to_f32() * 9.0
+        let cloud_r = if ch < 0.5 { 1.02 } else if ch < 1.5 { 1.04 } else { 0.88 }
+        let cloud_g = if ch < 0.5 { 1.0 } else if ch < 1.5 { 0.96 } else { 0.90 }
+        let cloud_b = if ch < 0.5 { 0.98 } else if ch < 1.5 { 0.90 } else { 0.94 }
+        emit_instance(mut p, mut counts, MESH_SPHERE, cx, cy, cz, 7.5, 2.0, 4.2, 0.0, 0.0, 0.0, 1.0, cloud_r, cloud_g, cloud_b, 0.92, MAT_PLAIN)
+        emit_instance(mut p, mut counts, MESH_SPHERE, cx + 3.4, cy + 0.7, cz + 0.8, 5.2, 1.7, 3.4, 0.0, 0.0, 0.0, 1.0, cloud_r, cloud_g, cloud_b, 0.92, MAT_PLAIN)
+    }
+    // Spare cannonball pile
+    emit_instance(mut p, mut counts, MESH_SPHERE, CANNON_X - 0.7, 0.42, -4.15, 0.84, 0.84, 0.84, 0.0, 0.0, 0.0, 1.0, 0.16, 0.16, 0.18, 1.0, MAT_METAL)
+    emit_instance(mut p, mut counts, MESH_SPHERE, CANNON_X + 0.25, 0.42, -4.3, 0.84, 0.84, 0.84, 0.0, 0.0, 0.0, 1.0, 0.16, 0.16, 0.18, 1.0, MAT_METAL)
+    emit_instance(mut p, mut counts, MESH_SPHERE, CANNON_X - 0.22, 1.12, -4.22, 0.84, 0.84, 0.84, 0.0, 0.0, 0.0, 1.0, 0.16, 0.16, 0.18, 1.0, MAT_METAL)
+    // Targets
+    for i in 0..MAX_BODIES {
+        let o = i * BODY_STRIDE
+        if s.bodies[o + 16] > 0.0 {
+            let col: [f32; 4] = [0.0, 0.0, 0.0, 1.0]
+            body_color(s.bodies[o + 13], s.bodies[o + 19], i, chapter_of(s.header[25]), mut col)
+            let kind = s.bodies[o + 13]
+            let mesh = if kind == KIND_BARREL || kind == KIND_LAMP_POST { MESH_CYLINDER } else if kind == KIND_LAMP_HEAD { MESH_SPHERE } else if kind == KIND_LAMP_CAP { MESH_CONE } else { MESH_BOX }
+            let mat = if kind == KIND_WOOD { MAT_WOOD } else if kind == KIND_GLASS { MAT_GLASS } else if kind == KIND_GLASS_GRID { MAT_MUNTIN } else if is_block(kind) { MAT_STUCCO } else if is_tile(kind) { MAT_TILE } else if kind == KIND_DRYWALL { MAT_PLAIN } else if kind == KIND_FABRIC { MAT_FABRIC } else if kind == KIND_METAL { MAT_METAL } else if kind == KIND_BARREL { MAT_BARREL } else if kind == KIND_GARAGE { MAT_GARAGE } else if kind == KIND_SHUTTER { MAT_SHUTTER } else if kind == KIND_DOOR { MAT_DOOR } else if kind == KIND_TRIM || kind == KIND_LAMP_HEAD { MAT_PLAIN } else if kind == KIND_LAMP_POST || kind == KIND_LAMP_CAP { MAT_METAL } else { MAT_STONE }
+            emit_instance(mut p, mut counts, mesh, s.bodies[o + 0], s.bodies[o + 1], s.bodies[o + 2], s.bodies[o + 20] * 2.0, s.bodies[o + 21] * 2.0, s.bodies[o + 22] * 2.0, s.bodies[o + 6], s.bodies[o + 7], s.bodies[o + 8], s.bodies[o + 9], col[0], col[1], col[2], col[3], mat)
+        }
+    }
+    // Balls
+    for i in 0..MAX_BALLS {
+        let o = i * BALL_STRIDE
+        if s.balls[o + 6] > 0.0 {
+            let btype = s.balls[o + 8]
+            let bscale = BALL_R * 2.0
+            let br = if btype > 1.5 { 0.85 } else { 0.13 }
+            let bg = if btype > 1.5 { 0.22 } else { 0.13 }
+            let bb = if btype > 1.5 { 0.10 } else { 0.15 }
+            emit_instance(mut p, mut counts, MESH_SPHERE, s.balls[o + 0], s.balls[o + 1], s.balls[o + 2], bscale, bscale, bscale, 0.0, 0.0, 0.0, 1.0, br, bg, bb, 1.0, MAT_METAL)
+        }
+    }
+    // Shockwave / splash rings
+    for i in 0..8 {
+        let o = i * 6
+        if s.rings[o + 4] > 0.0 {
+            let rad = s.rings[o + 3]
+            let is_splash = s.rings[o + 5] > 0.5
+            let rr = if is_splash { 0.75 } else { 1.0 }
+            let gg = if is_splash { 0.9 } else { 0.62 }
+            let bb = if is_splash { 1.0 } else { 0.3 }
+            emit_instance(mut p, mut counts, MESH_RING, s.rings[o + 0], s.rings[o + 1], s.rings[o + 2], rad * 2.0, 1.0, rad * 2.0, 0.0, 0.0, 0.0, 1.0, rr, gg, bb, clampf(s.rings[o + 4], 0.0, 0.85), MAT_PLAIN)
+        }
+    }
+    // Particles into packet
+    let pcount: u64 = 0
+    for i in 0..MAX_PARTICLES {
+        let o = i * PARTICLE_STRIDE
+        if s.particles[o + 6] > 0.0 {
+            let frac = s.particles[o + 6] / s.particles[o + 7]
+            let po = pcount * 8
+            p.particles[po + 0] = s.particles[o + 0]
+            p.particles[po + 1] = s.particles[o + 1]
+            p.particles[po + 2] = s.particles[o + 2]
+            let age = 1.0 - frac
+            if s.particles[o + 12] > 1.2 {
+                // Fireball cooling (0013): orange -> deep red ->
+                // dark smoke over its life, growing as it cools.
+                let cool = age * age
+                p.particles[po + 3] = s.particles[o + 8] * (0.75 + age * 1.9)
+                p.particles[po + 4] = 1.28 - cool * 1.08
+                p.particles[po + 5] = 0.44 - cool * 0.36
+                p.particles[po + 6] = 0.08 - cool * 0.03
+                p.particles[po + 7] = 0.62 * clampf(age * 9.0, 0.0, 1.0) * clampf(frac * 1.9, 0.0, 1.0)
+            } else {
+            p.particles[po + 3] = s.particles[o + 8] * (1.6 - frac * 0.6)
+            p.particles[po + 4] = s.particles[o + 9]
+            p.particles[po + 5] = s.particles[o + 10]
+            p.particles[po + 6] = s.particles[o + 11]
+            let a_scale = absf(s.particles[o + 12])
+            if s.particles[o + 12] < 0.0 {
+                // Smoke fades in, then out; never opaque.
+                let age = 1.0 - frac
+                p.particles[po + 7] = a_scale * clampf(age * 5.0, 0.0, 1.0) * clampf(frac * 2.2, 0.0, 1.0)
+            } else {
+                p.particles[po + 7] = clampf(frac * 1.4, 0.0, 0.85) * clampf(a_scale, 0.0, 1.0)
+            }
+            }
+            pcount += 1
+        }
+    }
+    // Aiming lane (ballistic preview)
+    let lane_count: u64 = 0
+    if s.header[4] > 0.0 && s.header[13] > 0.5 {
+        // Tier 1 (0016): a rough hint, not a solution — few faint
+        // dots along a deliberately perturbed arc. The offset is a
+        // deterministic hash of the current aim, so it shifts as
+        // the player adjusts: direction is approximate (±~2 deg,
+        // power ±~6%), enough to learn the arc, never to snipe a
+        // barrel. Tier 2 is the true trajectory.
+        let rough = s.header[13] < 1.5
+        let off_az = if rough { (hash01(s.header[1] * 3.17 + s.header[2] * 7.71 + s.header[3] * 1.31) - 0.5) * 4.4 } else { 0.0 }
+        let off_el = if rough { (hash01(s.header[1] * 9.13 + s.header[2] * 2.97 + s.header[3] * 5.53) - 0.5) * 3.6 } else { 0.0 }
+        let off_pw = if rough { 1.0 + (hash01(s.header[1] * 5.71 + s.header[2] * 11.3 + s.header[3] * 0.97) - 0.5) * 0.12 } else { 1.0 }
+        let dir2: [f32; 3] = [0.0, 0.0, 0.0]
+        aim_dir(s.header[1] + off_az, s.header[2] + off_el, mut dir2)
+        let power = s.header[3] * off_pw
+        let px = CANNON_X + dir2[0] * 2.6
+        let py = PIVOT_Y + dir2[1] * 2.6
+        let pz = dir2[2] * 2.6
+        let vx = dir2[0] * power
+        let vy = dir2[1] * power
+        let vz = dir2[2] * power
+        let step: f32 = if rough { 0.048 } else { 0.016 }
+        let lane_max = if rough { 12 } else { LANE_POINTS }
+        for i in 0..lane_max {
+            vy -= GRAVITY * step
+            px += vx * step
+            py += vy * step
+            pz += vz * step
+            if py < 0.05 {
+                break
+            }
+            p.lane[lane_count * 3 + 0] = px
+            p.lane[lane_count * 3 + 1] = py
+            p.lane[lane_count * 3 + 2] = pz
+            lane_count += 1
+        }
+    }
+    // Camera: RPG behind cannon, azimuth follows aim with smoothing
+    let cam_az = s.header[10] * 0.01745329
+    let big = local_of(s.header[25]) >= 11.0
+    let back: f32 = if big { 16.5 } else if is_photo(s.header[25]) { 11.0 } else if local_of(s.header[25]) < 3.0 && s.header[25] < 100.0 { 10.5 } else { 12.5 }
+    let cam_x = CANNON_X - cosf(cam_az) * back
+    let cam_z = -sinf(cam_az) * back
+    let shake = s.header[8]
+    let sh_x = sinf(t * 53.0) * shake * 0.07
+    let sh_y = cosf(t * 61.0) * shake * 0.055
+    p.header[0] = cam_x + sh_x
+    p.header[1] = (if big { 11.5 } else if is_photo(s.header[25]) { 8.6 } else { 8.4 }) + sh_y
+    p.header[2] = cam_z
+    p.header[3] = CANNON_X + cosf(cam_az) * 25.0
+    p.header[4] = if big { 4.6 } else if is_photo(s.header[25]) { 3.4 } else { 2.6 }
+    p.header[5] = sinf(cam_az) * 25.0
+    p.header[6] = 48.0
+    p.header[7] = t
+    p.header[8] = s.header[4]
+    p.header[9] = s.header[5]
+    p.header[10] = s.header[6]
+    p.header[11] = (counts[0] + counts[1] + counts[2] + counts[3] + counts[4] + counts[5]).to_f32()
+    p.header[12] = pcount.to_f32()
+    p.header[13] = lane_count.to_f32()
+    p.header[14] = combo_multiplier(s.header[26])
+    p.header[15] = s.header[26]
+    p.header[16] = shake
+    p.header[17] = counts[0].to_f32()
+    p.header[18] = counts[1].to_f32()
+    p.header[19] = counts[2].to_f32()
+    p.header[20] = counts[3].to_f32()
+    p.header[21] = counts[4].to_f32()
+    p.header[22] = counts[5].to_f32()
+    p.header[23] = s.header[16]
+    p.header[24] = s.header[17]
+    p.header[25] = s.header[25]
+    p.header[26] = clampf(s.header[27] / 2.5, 0.0, 1.0)
+    p.header[27] = s.header[30]
+    let balls_alive: f32 = 0.0
+    for i in 0..MAX_BALLS {
+        if s.balls[i * BALL_STRIDE + 6] > 0.0 { balls_alive += 1.0 }
+    }
+    p.header[28] = balls_alive
+    p.header[29] = s.header[12]
+    p.header[30] = s.header[13]
+    p.header[31] = if s.header[16] > 0.0 { s.header[17] / s.header[16] * 100.0 } else { 0.0 }
+}

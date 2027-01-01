@@ -1,0 +1,296 @@
+// Canon Blood — Constants, ABI structs, helpers, body records, level identity.
+// Module split 0017 (see REFACTOR-PLAN.md). Same namespace:
+// sibling files share private helpers by short name.
+
+namespace canon_blood
+
+// ------------------------------------------------------------------
+// Constants
+// ------------------------------------------------------------------
+
+pub const MAX_BODIES: u64 = 768
+pub const BODY_STRIDE: u64 = 32
+pub const MAX_BALLS: u64 = 128
+pub const BALL_STRIDE: u64 = 10
+pub const MAX_PARTICLES: u64 = 16384
+pub const PARTICLE_STRIDE: u64 = 13
+pub const MAX_INSTANCES: u64 = 3072
+pub const INSTANCE_STRIDE: u64 = 16
+pub const LANE_POINTS: u64 = 160
+
+pub const GRAVITY: f32 = 12.8
+pub const CANNON_X: f32 = -15.5
+pub const PIVOT_Y: f32 = 2.35
+pub const TABLE_X: f32 = 7.0
+pub const TABLE_TOP: f32 = 2.25
+pub const TABLE_HX: f32 = 4.5
+pub const TABLE_HZ: f32 = 3.5
+pub const SEA_Y: f32 = -2.72
+pub const BALL_R: f32 = 0.42
+pub const BALL_MASS: f32 = 13.0
+
+// Bonds (welds between near-neighbour bodies). Record stride 12:
+// [a, b, offset_xyz, fatigue, active, weld_kind, break_err, yield_err,
+//  standing_load, yielded]. Thresholds are armed from measured standing
+// load at reset (see arm_bonds / DESTRUCTION-PLAN.md).
+pub const MAX_BONDS: u64 = 4096
+pub const BOND_STRIDE: u64 = 12
+pub const WELD_MORTAR: f32 = 0.0
+pub const WELD_NAIL: f32 = 1.0
+pub const WELD_PUTTY: f32 = 2.0
+pub const WELD_JOINERY: f32 = 3.0
+pub const WELD_RIVET: f32 = 4.0
+pub const WELD_FOOTING: f32 = 5.0
+
+// Body kinds
+pub const KIND_WOOD: f32 = 0.0
+pub const KIND_GLASS: f32 = 1.0
+pub const KIND_STONE: f32 = 2.0
+pub const KIND_METAL: f32 = 3.0
+pub const KIND_BARREL: f32 = 4.0
+pub const KIND_ORB: f32 = 5.0
+pub const KIND_BLOCK: f32 = 6.0
+pub const KIND_TILE: f32 = 7.0
+pub const KIND_DRYWALL: f32 = 8.0
+pub const KIND_FABRIC: f32 = 9.0
+// Level 2 kinds (photo house: gray stucco/tile, taupe garage door,
+// coral entry door, dark louvered shutters, white trim, muntin glass)
+pub const KIND_BLOCK_GRAY: f32 = 10.0
+pub const KIND_TILE_GRAY: f32 = 11.0
+pub const KIND_DOOR: f32 = 12.0
+pub const KIND_SHUTTER: f32 = 13.0
+pub const KIND_TRIM: f32 = 14.0
+pub const KIND_GARAGE: f32 = 15.0
+pub const KIND_GLASS_GRID: f32 = 16.0
+// Destructible lamp posts (0013): post/base, glowing head, cap.
+pub const KIND_LAMP_POST: f32 = 17.0
+pub const KIND_LAMP_HEAD: f32 = 18.0
+pub const KIND_LAMP_CAP: f32 = 19.0
+
+// Instance mesh kinds (host geometry)
+pub const MESH_BOX: f32 = 0.0
+pub const MESH_SPHERE: f32 = 1.0
+pub const MESH_CYLINDER: f32 = 2.0
+pub const MESH_CONE: f32 = 3.0
+pub const MESH_PLANE: f32 = 4.0
+pub const MESH_RING: f32 = 5.0
+
+// Material ids (instance[15], procedural shaders in the host)
+pub const MAT_PLAIN: f32 = 0.0
+pub const MAT_WOOD: f32 = 1.0
+pub const MAT_STONE: f32 = 2.0
+pub const MAT_METAL: f32 = 3.0
+pub const MAT_GLASS: f32 = 4.0
+pub const MAT_GRASS: f32 = 5.0
+pub const MAT_ROCK: f32 = 6.0
+pub const MAT_WATER: f32 = 7.0
+pub const MAT_LEAF: f32 = 8.0
+pub const MAT_BARREL: f32 = 9.0
+pub const MAT_GOLD: f32 = 10.0
+pub const MAT_STUCCO: f32 = 11.0
+pub const MAT_TILE: f32 = 12.0
+pub const MAT_CONCRETE: f32 = 13.0
+pub const MAT_FABRIC: f32 = 14.0
+pub const MAT_PALM: f32 = 15.0
+pub const MAT_GARAGE: f32 = 16.0
+pub const MAT_SHUTTER: f32 = 17.0
+pub const MAT_PAVER: f32 = 18.0
+pub const MAT_MULCH: f32 = 19.0
+pub const MAT_MUNTIN: f32 = 20.0
+pub const MAT_DOOR: f32 = 21.0
+
+// ------------------------------------------------------------------
+// ABI structs
+// ------------------------------------------------------------------
+
+// header: [t, az, el, power, shots, score, remaining, recoil, shake,
+//          rng_bits, cam_az, slowmo, reserved, reserved, muzzle_flash,
+//          particle_cursor, total_bodies, destroyed, npairs, nbonds,
+//          arming, gravity_scale, cache_valid, cached_nb,
+//          cached_level, level, reserved...]
+// bodies[i*28]: pos3 vel3 quat4 angvel3 kind mass radius alive cleared
+//   fuse flash half_extents3 inv_inertia_local3 sleep_timer restitution
+//   friction sleeping
+// balls[i*10]:  pos3 vel3 alive age type mass (128 pool,
+// oldest recycled when full — rapid fire never blocks, 0014)
+// particles[i*13]: pos3 vel3 life max_life size r g b alpha
+//   (signed alpha: negative = buoyant smoke, packet alpha = |alpha|)
+// rings[i*6]: pos3 radius alpha kind(0 shock,1 splash)
+@repr(C) @derive(Copy)
+pub struct State {
+    pub header: [f32; 32]
+    pub bodies: [f32; 24576]
+    pub balls: [f32; 1280]
+    pub particles: [f32; 212992]
+    pub rings: [f32; 48]
+    pub axes: [f32; 6912]
+    pub bonds: [f32; 49152]
+}
+
+// header: [cam_pos3, cam_target3, fov, time, shots, score, remaining,
+//          inst_count, part_count, lane_count, reserved, reserved, shake,
+//          mesh counts[6] at 17..23, reserved...]
+// instances[i*16]: pos3 scale3 quat4 rgba4 mesh_kind material_id
+//   (grouped by mesh kind in regions box1536/sphere512/cyl512/
+//    cone256/plane128/ring128; counts in header[17..23], level [25])
+// particles[i*8]: pos3 size rgba4
+// lane[i*3]: pos3
+@repr(C) @derive(Copy)
+pub struct Packet {
+    pub header: [f32; 32]
+    pub instances: [f32; 49152]
+    pub particles: [f32; 131072]
+    pub lane: [f32; 480]
+}
+
+@export("cb_state_size")
+pub fn cb_state_size() -> u32 {
+    1179968
+}
+
+@export("cb_packet_size")
+pub fn cb_packet_size() -> u32 {
+    722944
+}
+
+// ------------------------------------------------------------------
+// Small helpers
+// ------------------------------------------------------------------
+
+fn clampf(x: f32, lo: f32, hi: f32) -> f32 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+fn absf(x: f32) -> f32 {
+    if x < 0.0 { -x } else { x }
+}
+
+fn sqrtf(x: f32) -> f32 {
+    std.f32.sqrt(if x < 0.0 { 0.0 } else { x })
+}
+
+fn sinf(x: f32) -> f32 {
+    std.f32.sin(x)
+}
+
+fn cosf(x: f32) -> f32 {
+    std.f32.cos(x)
+}
+
+// Deterministic xorshift RNG stored in header[9] as f32 bits via u32 math
+// on a scaled value. Returns [0, 1).
+fn rand01(mut s: State) -> f32 {
+    let seed = s.header[9].to_u32()
+    let x = if seed == 0 { 2463534242 } else { seed }
+    let a = x ^ (x << 13)
+    let b = a ^ (a >> 17)
+    let c = b ^ (b << 5)
+    s.header[9] = (c % 16777216).to_f32()
+    (c % 100000).to_f32() / 100000.0
+}
+
+fn rand_range(mut s: State, lo: f32, hi: f32) -> f32 {
+    lo + rand01(mut s) * (hi - lo)
+}
+
+// Deterministic [0,1) hash of a scalar seed (stable per-piece variation,
+// yard scatter). No state, no RNG stream disturbance.
+fn hash01(seed: f32) -> f32 {
+    let v = absf(sinf(seed) * 43758.5453)
+    v - v.to_u64().to_f32()
+}
+
+// Quaternion multiply: q = a * b, layout xyzw.
+fn quat_mul(ax: f32, ay: f32, az: f32, aw: f32, bx: f32, by: f32, bz: f32, bw: f32, mut out: [f32; 4]) {
+    out[0] = aw * bx + ax * bw + ay * bz - az * by
+    out[1] = aw * by - ax * bz + ay * bw + az * bx
+    out[2] = aw * bz + ax * by - ay * bx + az * bw
+    out[3] = aw * bw - ax * bx - ay * by - az * bz
+}
+
+// ------------------------------------------------------------------
+// Level setup
+// ------------------------------------------------------------------
+
+fn add_body(mut s: State, idx: u64, kind: f32, x: f32, y: f32, z: f32, mass: f32, hx: f32, hy: f32, hz: f32) {
+    add_body_rot(mut s, idx, kind, x, y, z, mass, hx, hy, hz, 0.0, 0.0, 0.0, 1.0)
+}
+
+fn add_body_rot(mut s: State, idx: u64, kind: f32, x: f32, y: f32, z: f32, mass: f32, hx: f32, hy: f32, hz: f32, qx: f32, qy: f32, qz: f32, qw: f32) {
+    let o = idx * BODY_STRIDE
+    s.bodies[o + 0] = x
+    s.bodies[o + 1] = y
+    s.bodies[o + 2] = z
+    s.bodies[o + 3] = 0.0
+    s.bodies[o + 4] = 0.0
+    s.bodies[o + 5] = 0.0
+    s.bodies[o + 6] = qx
+    s.bodies[o + 7] = qy
+    s.bodies[o + 8] = qz
+    s.bodies[o + 9] = qw
+    s.bodies[o + 10] = 0.0
+    s.bodies[o + 11] = 0.0
+    s.bodies[o + 12] = 0.0
+    s.bodies[o + 13] = kind
+    s.bodies[o + 14] = mass
+    s.bodies[o + 15] = sqrtf(hx * hx + hy * hy + hz * hz)
+    s.bodies[o + 16] = 1.0
+    s.bodies[o + 17] = 0.0
+    s.bodies[o + 18] = 0.0
+    s.bodies[o + 19] = 0.0
+    s.bodies[o + 20] = hx
+    s.bodies[o + 21] = hy
+    s.bodies[o + 22] = hz
+    // Box inertia diag: I = m/3 * (h_other^2 + h_other2^2) per axis.
+    s.bodies[o + 23] = 3.0 / (mass * (hy * hy + hz * hz))
+    s.bodies[o + 24] = 3.0 / (mass * (hx * hx + hz * hz))
+    s.bodies[o + 25] = 3.0 / (mass * (hx * hx + hy * hy))
+    s.bodies[o + 26] = 0.0
+    s.bodies[o + 27] = 1.0
+    s.bodies[o + 28] = x
+    s.bodies[o + 29] = y
+    s.bodies[o + 30] = z
+    s.bodies[o + 31] = 0.0
+}
+
+fn body_restitution(kind: f32) -> f32 {
+    if kind == KIND_GLASS || kind == KIND_GLASS_GRID { 0.25 } else if kind == KIND_METAL || kind == KIND_GARAGE { 0.18 } else if kind == KIND_TILE || kind == KIND_TILE_GRAY { 0.2 } else if kind == KIND_FABRIC { 0.05 } else { 0.12 }
+}
+
+fn body_friction(kind: f32) -> f32 {
+    // Traction raised across the board (0014): Anton's rubble kept
+    // creeping/sliding long after impact, scoring for tens of
+    // seconds. High friction + static zeroing in the contact
+    // solvers makes piles grip and stop.
+    if is_glass(kind) { 0.45 } else if kind == KIND_METAL || kind == KIND_GARAGE || kind == KIND_LAMP_POST || kind == KIND_LAMP_CAP { 0.55 } else if is_block(kind) { 1.05 } else if is_tile(kind) { 0.9 } else if kind == KIND_FABRIC { 1.0 } else { 0.85 }
+}
+
+fn is_block(kind: f32) -> bool { kind == KIND_BLOCK || kind == KIND_BLOCK_GRAY }
+fn is_tile(kind: f32) -> bool { kind == KIND_TILE || kind == KIND_TILE_GRAY }
+fn is_glass(kind: f32) -> bool { kind == KIND_GLASS || kind == KIND_GLASS_GRID || kind == KIND_LAMP_HEAD }
+
+// Career level identity (0015/0016): campaign 1..36 in 3 chapters
+// (1 Florida island, 2 desert frontier, 3 industrial port), bonus
+// 101..105. The two houses are campaign 9/10 and bonus 101/102.
+fn is_photo(level: f32) -> bool { level == 10.0 || level == 102.0 }
+fn is_florida(level: f32) -> bool { level == 9.0 || level == 101.0 }
+fn is_house(level: f32) -> bool { is_photo(level) || is_florida(level) }
+// Chapter/scene index 0,1,2 for campaign + bonus levels.
+fn chapter_of(level: f32) -> f32 {
+    if level >= 101.0 {
+        if level == 104.0 { 1.0 } else if level == 105.0 { 2.0 } else { 0.0 }
+    } else if level > 24.0 { 2.0 } else if level > 12.0 { 1.0 } else { 0.0 }
+}
+// 1-based index inside its chapter (campaign); 0 for bonus.
+fn local_of(level: f32) -> f32 {
+    if level >= 101.0 { 0.0 } else { level - chapter_of(level) * 12.0 }
+}
+
+fn wake(mut s: State, idx: u64) {
+    s.bodies[idx * BODY_STRIDE + 27] = 0.0
+    s.bodies[idx * BODY_STRIDE + 26] = 0.0
+    // Deliberately NOT resetting bodies[o+17] (low-speed timer):
+    // pile contacts/fatigue waking a slow body every substep used to
+    // restart forced-sleep forever, so rubble never settled (0012).
+    // The timer only resets when the body actually moves fast.
+}
