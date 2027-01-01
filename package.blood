@@ -1,0 +1,6 @@
+Package {
+    name: "canon_blood"
+    version: "0.1.0"
+    entry: "canon_blood.main"
+    ffi: Ffi { symbols: ["cb_state_size", "cb_packet_size", "cb_init", "cb_tick"] }
+}

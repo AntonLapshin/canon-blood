@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Canon Blood</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>💣</text></svg>" />
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; overflow: hidden; background: #87b5d9; font-family: ui-rounded, system-ui, sans-serif; }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: crosshair; }
+  .hud { position: fixed; z-index: 5; color: #fff7e8; text-shadow: 0 1px 8px rgba(0,0,0,.45); pointer-events: none; }
+  #title { top: 16px; left: 20px; }
+  #title h1 { font-size: 30px; letter-spacing: .14em; font-weight: 900; }
+  #title p { font-size: 12.5px; opacity: .85; letter-spacing: .04em; }
+  #stats { top: 16px; right: 20px; display: flex; gap: 10px; }
+  .stat { background: rgba(20,28,44,.42); border: 1px solid rgba(255,255,255,.22); border-radius: 14px;
+          padding: 8px 14px; text-align: center; backdrop-filter: blur(10px); min-width: 76px; }
+  .stat b { display: block; font-size: 21px; line-height: 1.05; }
+  .stat span { font-size: 10.5px; letter-spacing: .14em; text-transform: uppercase; opacity: .8; }
+  #controls { position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; display: flex;
+              justify-content: space-between; align-items: flex-end; padding: 0 20px 18px; pointer-events: none; }
+  .aim-grid { pointer-events: auto; display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px;
+              width: min(560px, 47vw); padding: 16px 22px 15px; background: rgba(20,28,44,.46);
+              border: 1px solid rgba(255,255,255,.22); border-radius: 22px; backdrop-filter: blur(16px);
+              box-shadow: 0 24px 60px rgba(0,0,0,.4); color: #fff7e8; }
+  .aim span { display: flex; justify-content: space-between; font-size: 11.5px; letter-spacing: .16em;
+              text-transform: uppercase; color: rgba(255,247,232,.75); margin-bottom: 7px; }
+  .aim output { color: #ffb340; font-weight: 800; letter-spacing: 0; font-size: 13px; }
+  input[type="range"] { -webkit-appearance: none; appearance: none; width: 100%; height: 6px; border-radius: 3px;
+                        background: rgba(255,255,255,.25); outline: none; }
+  input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 20px; height: 20px; border-radius: 50%;
+                        background: linear-gradient(180deg,#ffd27a,#f08a1d); border: 2px solid #fff3d6; cursor: pointer;
+                        box-shadow: 0 2px 10px rgba(0,0,0,.45); }
+  input[type="range"]::-moz-range-thumb { width: 18px; height: 18px; border-radius: 50%;
+                        background: linear-gradient(180deg,#ffd27a,#f08a1d); border: 2px solid #fff3d6; cursor: pointer; }
+  #fire-btn { pointer-events: auto; width: 132px; height: 132px; border-radius: 50%; border: 3px solid #ffe9bd;
+              background: radial-gradient(circle at 35% 30%, #ffc46b, #f08a1d 55%, #c25e08);
+              color: #fff8ea; font: inherit; font-size: 25px; font-weight: 900; letter-spacing: .1em; cursor: pointer;
+              box-shadow: 0 18px 44px rgba(0,0,0,.45), inset 0 -8px 18px rgba(0,0,0,.25); transition: transform .08s; }
+  #fire-btn:active { transform: scale(.94); }
+  #fire-btn:disabled { filter: grayscale(.7) brightness(.75); cursor: default; }
+  #banner { position: fixed; inset: 0; z-index: 6; display: none; place-items: center; pointer-events: none; }
+  #banner.show { display: grid; }
+  #banner .card { pointer-events: auto; background: rgba(20,28,44,.72); border: 1px solid rgba(255,255,255,.25);
+                  border-radius: 26px; padding: 34px 48px; text-align: center; color: #fff7e8; backdrop-filter: blur(14px);
+                  box-shadow: 0 30px 80px rgba(0,0,0,.5); }
+  #banner h2 { font-size: 42px; letter-spacing: .06em; margin-bottom: 8px; }
+  #banner p { opacity: .85; margin-bottom: 20px; }
+  #banner button { font: inherit; font-weight: 800; font-size: 17px; padding: 12px 30px; border-radius: 999px; border: 0;
+                   background: linear-gradient(180deg,#ffb340,#f08a1d); color: #3a2408; cursor: pointer; }
+  #hint { position: fixed; left: 42px; bottom: 112px; z-index: 5; font-size: 12px; color: rgba(255,247,232,.85);
+          text-shadow: 0 1px 8px rgba(0,0,0,.55); pointer-events: none; }
+  #fps { position: fixed; right: 20px; bottom: 166px; z-index: 5; font-size: 11.5px; color: rgba(255,247,232,.8);
+         text-shadow: 0 1px 8px rgba(0,0,0,.55); pointer-events: none; text-align: right; }
+  @media (max-width: 760px) {
+    .aim-grid { width: calc(100vw - 170px); gap: 12px; padding: 13px 16px 12px; }
+    #fire-btn { width: 104px; height: 104px; font-size: 20px; }
+    #title h1 { font-size: 21px; } .stat { min-width: 60px; padding: 6px 9px; } .stat b { font-size: 16px; }
+    #hint { display: none; }
+  }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+
+<div class="hud" id="title">
+  <h1>CANON BLOOD</h1>
+  <p>M0 slice · Blood core → WebAssembly · clear the table</p>
+</div>
+<div class="hud" id="stats">
+  <div class="stat"><b id="shots">5</b><span>Shots</span></div>
+  <div class="stat"><b id="remaining">25</b><span>On table</span></div>
+  <div class="stat"><b id="score">0</b><span>Score</span></div>
+</div>
+<div id="hint">Drag to aim · scroll = power · <b>Space</b> fire · <b>R</b> restart</div>
+<div id="fps"></div>
+
+<section id="controls">
+  <div class="aim-grid">
+    <label class="aim"><span>Direction <output id="az-out">0°</output></span>
+      <input id="az" type="range" min="-30" max="30" step="0.5" value="0" /></label>
+    <label class="aim"><span>Elevation <output id="el-out">16°</output></span>
+      <input id="el" type="range" min="4" max="55" step="0.5" value="16" /></label>
+    <label class="aim"><span>Power <output id="power-out">24</output></span>
+      <input id="power" type="range" min="14" max="36" step="0.5" value="24" /></label>
+  </div>
+  <button id="fire-btn">FIRE</button>
+</section>
+
+<div id="banner"><div class="card">
+  <h2 id="banner-title">Victory!</h2>
+  <p id="banner-text"></p>
+  <button id="again-btn">Play again</button>
+</div></div>
+
+<script type="module" src="host.js"></script>
+</body>
+</html>
