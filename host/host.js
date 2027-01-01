@@ -1,6 +1,7 @@
 // Canon Blood host shell: loads the Blood Wasm core, forwards input,
 // and executes instanced WebGL2 draws from the frame packet.
-// All game decisions live in Blood (see ../main.blood, PLAN.md §4).
+// Career/economy/UI live here + career.js (0015); Blood owns
+// structures, physics and ball behaviour (see CAREER.md).
 
 const canvas = document.getElementById('gl');
 const gl = canvas.getContext('webgl2', { antialias: true, powerPreference: 'high-performance' });
@@ -599,7 +600,7 @@ const REGION_BASE = [0, 1536, 2048, 2560, 2816, 2944];
 
 // ---------------------------------------------------------------- input/UI
 const $ = (id) => document.getElementById(id);
-const aim = { az: 0, el: 13, power: 30 };
+const aim = { az: 0, el: 11, power: 27 };
 let fireQueued = 0, restartQueued = 0, levelQueued = 0, currentLevel = 1;
 let scoreLevel = 0, lastScore = -1, lastDestroyed = 0, bestScore = 0, milestonesHit = new Set(), toastTimer = 0;
 function syncSliders() {
@@ -611,9 +612,10 @@ function syncSliders() {
 for (const key of ['az', 'el', 'power']) {
   $(key).addEventListener('input', (e) => { aim[key] = parseFloat(e.target.value); syncSliders(); });
 }
-$('fire-btn').addEventListener('click', () => { fireQueued++; });
-$('level1-btn').addEventListener('click', () => { levelQueued = 1; });
-$('level2-btn').addEventListener('click', () => { levelQueued = 2; });
+$('fire-btn').addEventListener('click', queueFire);
+$('menu-btn').addEventListener('click', renderHome);
+document.querySelectorAll('#ballsel button').forEach((el) =>
+  el.addEventListener('click', () => selectBall(Number(el.dataset.ball))));
 let dragging = null;
 canvas.addEventListener('pointerdown', (e) => { dragging = { x: e.clientX, y: e.clientY, az: aim.az, el: aim.el }; canvas.setPointerCapture(e.pointerId); });
 canvas.addEventListener('pointermove', (e) => {
@@ -625,14 +627,20 @@ canvas.addEventListener('pointermove', (e) => {
 canvas.addEventListener('pointerup', () => { dragging = null; });
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
-  aim.power = Math.max(14, Math.min(44, aim.power - Math.sign(e.deltaY) * 0.8));
+  aim.power = Math.max(14, Math.min(C.MAX_POWER[career.upgrades.power], aim.power - Math.sign(e.deltaY) * 0.8));
   syncSliders();
 }, { passive: false });
 window.addEventListener('keydown', (e) => {
-  if (e.code === 'Space' || e.code === 'Enter') { fireQueued++; e.preventDefault(); }
-  if (e.code === 'KeyR') restartQueued = 1;
-  if (e.code === 'Digit1') levelQueued = 1;
-  if (e.code === 'Digit2') levelQueued = 2;
+  if (e.code === 'Space' || e.code === 'Enter') { queueFire(); e.preventDefault(); }
+  if (e.code === 'KeyR' && !overlayOpen) {
+    if (mode === 'campaign') startLevel(C.levelById(currentId));
+    else startBonus(C.bonusById(currentId));
+  }
+  if (e.code === 'Digit1') selectBall(0);
+  if (e.code === 'Digit2') selectBall(1);
+  if (e.code === 'Digit3') selectBall(2);
+  if (e.code === 'KeyQ') selectBall((selectedBall + 1) % 3);
+  if (e.code === 'Escape') renderHome();
   if (e.code === 'KeyM') {
     audio.muted = !audio.muted;
     if (audio.master) audio.master.gain.value = audio.muted ? 0 : 0.9;
@@ -644,6 +652,195 @@ window.addEventListener('keydown', (e) => {
   syncSliders();
 });
 syncSliders();
+
+// ---------------------------------------------------------------- career (0015)
+// Host owns career/UI/economy; Blood owns structures/physics/balls.
+import * as C from './career.js';
+let career = C.loadCareer(localStorage);
+let mode = 'campaign';            // 'campaign' | 'bonus'
+let currentId = 1;                // Blood structure id in play
+let ballsLeft = 0, ballsTotal = 0;
+let selectedBall = 0;
+let overlayOpen = true;
+let reloadUntil = 0;
+let attemptDone = false, endAt = 0, lastShotAt = 0, lastPctChangeAt = 0, lastPctSeen = 0;
+const save = () => C.saveCareer(localStorage, career);
+const money = (v) => '$' + Math.round(v).toLocaleString();
+const starsHtml = (n) => '<span class="stars">' + '★'.repeat(n) + '☆'.repeat(3 - n) + '</span>';
+
+function showPanel(html) {
+  $('panel').innerHTML = html;
+  $('overlay').classList.add('show');
+  overlayOpen = true;
+}
+function hidePanel() { $('overlay').classList.remove('show'); overlayOpen = false; }
+
+function renderHome() {
+  const totalStars = Object.values(career.stars).reduce((a, b) => a + b, 0);
+  const next = C.LEVELS[Math.min(career.unlocked, C.LEVELS.length) - 1];
+  showPanel(`
+    <h2>CANON BLOOD</h2>
+    <p>Career demolition. Earn money, upgrade the cannon, buy better balls.
+       Balance <span class="money">${money(career.money)}</span> · ${totalStars}★ ·
+       Heavy ×${career.inventory.heavy} · Explosive ×${career.inventory.explosive}
+       ${career.completed ? '· 🏆 Citadel demolished' : ''}</p>
+    <div class="row" style="margin:16px 0">
+      <button class="btn primary" id="ui-continue">▶ Continue: ${next.id}. ${next.name}</button>
+      <button class="btn" id="ui-shop">🛒 Shop</button>
+      <button class="btn danger" id="ui-reset">Reset career</button>
+    </div>
+    <h3>Contracts</h3>
+    <div class="grid">${C.LEVELS.map((l) => {
+      const locked = l.id > career.unlocked;
+      return `<button class="card" data-level="${l.id}" ${locked ? 'disabled' : ''}>
+        <b>${locked ? '🔒 ' : ''}${l.id}. ${l.name}</b>
+        <span>${starsHtml(career.stars[l.id] || 0)} goal ${l.goal}% · ${l.balls + career.upgrades.ammo} balls</span>
+        <span>reward ${money(l.reward)}${career.bestPct[l.id] ? ' · best ' + career.bestPct[l.id] + '%' : ''}</span>
+      </button>`;
+    }).join('')}</div>
+    <h3>Bonus — unlimited balls, just destruction</h3>
+    <div class="grid">${C.BONUS.map((b) => {
+      const locked = !C.bonusUnlocked(career, b);
+      return `<button class="card" data-bonus="${b.id}" ${locked ? 'disabled' : ''}>
+        <b>${locked ? '🔒 ' : ''}${b.name}</b><span>${b.blurb}</span>
+        ${locked ? `<span>Unlocks after contract ${b.unlockAfter}</span>` : ''}
+      </button>`;
+    }).join('')}</div>`);
+  $('ui-continue').onclick = () => renderIntro(next);
+  $('ui-shop').onclick = () => renderShop(renderHome);
+  $('ui-reset').onclick = (e) => {
+    if (e.target.dataset.armed) { career = C.resetCareer(localStorage); syncUpgrades(); renderHome(); }
+    else { e.target.dataset.armed = '1'; e.target.textContent = 'Really reset? Click again'; }
+  };
+  $('panel').querySelectorAll('[data-level]').forEach((el) =>
+    el.onclick = () => renderIntro(C.levelById(Number(el.dataset.level))));
+  $('panel').querySelectorAll('[data-bonus]').forEach((el) =>
+    el.onclick = () => startBonus(C.bonusById(Number(el.dataset.bonus))));
+}
+
+function renderShop(back) {
+  const up = Object.entries(C.UPGRADES).map(([key, t]) => {
+    const tier = career.upgrades[key];
+    const maxed = tier >= t.prices.length;
+    const price = maxed ? null : t.prices[tier];
+    return `<div class="shop-item"><div><b>${t.name} — ${t.tiers[tier]}</b>
+      <span>${t.blurb}</span>${maxed ? '<span>Maxed out.</span>' :
+      `<span>Next: ${t.tiers[tier + 1]}</span>`}</div>
+      <button class="btn ${!maxed && career.money >= price ? 'primary' : ''}" data-up="${key}"
+        ${maxed || career.money < price ? 'disabled' : ''}>${maxed ? 'MAX' : money(price)}</button></div>`;
+  }).join('');
+  const balls = C.BALLS.filter((b) => b.type > 0).map((b) => {
+    const owned = b.type === 1 ? career.inventory.heavy : career.inventory.explosive;
+    return `<div class="shop-item"><div><b>${b.name} ball ×${owned}</b><span>${b.blurb}</span></div>
+      <div class="row"><button class="btn" data-ball-buy="${b.type}" ${career.money < b.price ? 'disabled' : ''}>${money(b.price)}</button>
+      <button class="btn" data-ball-buy5="${b.type}" ${career.money < b.price * 5 ? 'disabled' : ''}>×5 ${money(b.price * 5)}</button></div></div>`;
+  }).join('');
+  showPanel(`<h2>Shop</h2><p>Balance <span class="money">${money(career.money)}</span></p>
+    <h3>Cannon upgrades (permanent)</h3>${up}<h3>Special balls (per unit, count against level allowance)</h3>${balls}
+    <div class="row" style="margin-top:16px"><button class="btn primary" id="ui-back">← Back</button></div>`);
+  $('ui-back').onclick = back;
+  $('panel').querySelectorAll('[data-up]').forEach((el) => el.onclick = () => {
+    if (C.buyUpgrade(career, el.dataset.up).ok) { save(); syncUpgrades(); renderShop(back); }
+  });
+  $('panel').querySelectorAll('[data-ball-buy]').forEach((el) => el.onclick = () => {
+    if (C.buyBall(career, Number(el.dataset.ballBuy)).ok) { save(); renderShop(back); }
+  });
+  $('panel').querySelectorAll('[data-ball-buy5]').forEach((el) => el.onclick = () => {
+    if (C.buyBall(career, Number(el.dataset.ballBuy5), 5).ok) { save(); renderShop(back); }
+  });
+}
+
+function renderIntro(level) {
+  const total = C.ballsForLevel(career, level);
+  showPanel(`<h2>${level.id}. ${level.name}</h2><p>${level.blurb}</p>
+    <table class="breakdown">
+      <tr><td>Goal</td><td>destroy ${level.goal}%</td></tr>
+      <tr><td>Balls</td><td>${total} (special balls count too)</td></tr>
+      <tr><td>Reward</td><td>${money(level.reward)} + bonuses</td></tr>
+      <tr><td>Your best</td><td>${career.bestPct[level.id] ? career.bestPct[level.id] + '%' : '—'} ${starsHtml(career.stars[level.id] || 0)}</td></tr>
+      <tr><td>Balance</td><td>${money(career.money)}</td></tr>
+    </table>
+    <div class="row"><button class="btn primary" id="ui-start">▶ Start contract</button>
+    <button class="btn" id="ui-shop2">🛒 Shop</button>
+    <button class="btn" id="ui-home">Contracts</button></div>`);
+  $('ui-start').onclick = () => startLevel(level);
+  $('ui-shop2').onclick = () => renderShop(() => renderIntro(level));
+  $('ui-home').onclick = renderHome;
+}
+
+function startLevel(level) {
+  mode = 'campaign'; currentId = level.id;
+  ballsTotal = ballsLeft = C.ballsForLevel(career, level);
+  attemptDone = false; endAt = 0; lastPctSeen = 0; lastPctChangeAt = performance.now();
+  if (!C.ballAvailable(career, selectedBall)) selectedBall = 0;
+  levelQueued = level.id;
+  hidePanel();
+}
+function startBonus(bonus) {
+  mode = 'bonus'; currentId = bonus.id;
+  ballsTotal = ballsLeft = Infinity;
+  attemptDone = false; endAt = 0;
+  levelQueued = bonus.id;
+  hidePanel();
+}
+
+function renderResults(level, pct, score) {
+  const earn = C.applyResult(career, level, pct, score, ballsLeft, ballsTotal);
+  save();
+  const next = C.levelById(level.id + 1);
+  showPanel(`<h2>${earn.won ? '✅ Contract complete' : '❌ Contract failed'}</h2>
+    <p>${level.id}. ${level.name} — destroyed <b>${pct.toFixed(1)}%</b> of ${level.goal}% goal ·
+       score ${Math.round(score).toLocaleString()} · ${starsHtml(earn.stars)}</p>
+    <table class="breakdown">
+      <tr><td>Destruction pay</td><td>${money(earn.destruction)}</td></tr>
+      <tr><td>Win bonus</td><td>${money(earn.winBonus)}</td></tr>
+      <tr><td>Unused balls (${ballsLeft})</td><td>${money(earn.unused)}</td></tr>
+      <tr><td>Score conversion</td><td>${money(earn.scorePay)}</td></tr>
+      ${earn.improving ? '' : '<tr><td>Replay (no improvement)</td><td>×0.2</td></tr>'}
+      <tr><td><b>Earned</b></td><td><b>${money(earn.total)}</b></td></tr>
+      <tr><td>Balance</td><td>${money(career.money)}</td></tr>
+    </table>
+    <div class="row">
+      ${earn.won && next ? `<button class="btn primary" id="ui-next">▶ Next: ${next.name}</button>` : ''}
+      <button class="btn" id="ui-replay">↻ Replay</button>
+      <button class="btn" id="ui-shop3">🛒 Shop</button>
+      <button class="btn" id="ui-home2">Contracts</button>
+    </div>`);
+  if (earn.won && next) $('ui-next').onclick = () => renderIntro(next);
+  $('ui-replay').onclick = () => startLevel(level);
+  $('ui-shop3').onclick = () => renderShop(() => renderResultsAgain(level));
+  $('ui-home2').onclick = renderHome;
+}
+// Shop back from results must not re-apply earnings.
+function renderResultsAgain(level) {
+  showPanel(`<h2>${level.id}. ${level.name}</h2><p>Balance <span class="money">${money(career.money)}</span></p>
+    <div class="row"><button class="btn primary" id="ui-replay">↻ Replay</button>
+    <button class="btn" id="ui-home2">Contracts</button></div>`);
+  $('ui-replay').onclick = () => startLevel(level);
+  $('ui-home2').onclick = renderHome;
+}
+
+function syncUpgrades() {
+  const maxP = C.MAX_POWER[career.upgrades.power];
+  $('power').max = maxP;
+  if (aim.power > maxP) aim.power = maxP;
+  syncSliders();
+}
+function queueFire() {
+  if (overlayOpen || attemptDone) return;
+  const now = performance.now();
+  if (now < reloadUntil) return;
+  if (mode === 'campaign' && ballsLeft <= 0) return;
+  if (!C.ballAvailable(career, selectedBall)) { selectedBall = 0; return; }
+  C.consumeBall(career, selectedBall); save();
+  if (mode === 'campaign') ballsLeft--;
+  lastShotAt = now;
+  reloadUntil = now + C.RELOAD_S[career.upgrades.reload] * 1000;
+  fireQueued++;
+}
+function selectBall(type) {
+  if (C.ballAvailable(career, type)) selectedBall = type;
+}
 
 // ---------------------------------------------------------------- main loop
 let pixelRatio = Math.min(window.devicePixelRatio || 1, 1.25);
@@ -669,7 +866,7 @@ async function start() {
     const dt = Math.min((now - last) / 1000, 0.05); last = now;
     if (dt > 0) fpsEma = fpsEma * 0.95 + (1 / dt) * 0.05;
     resize();
-    e.cb_tick(statePtr, packetPtr, dt, fireQueued, restartQueued, aim.az, aim.el, aim.power, levelQueued);
+    e.cb_tick(statePtr, packetPtr, dt, fireQueued, restartQueued, aim.az, aim.el, aim.power, levelQueued, selectedBall, career.upgrades.aim);
     fireQueued = 0; restartQueued = 0; levelQueued = 0;
     const mem = e.memory.buffer;
     const header = new Float32Array(mem, packetPtr, 32);
@@ -780,7 +977,7 @@ async function start() {
 
     // HUD + scoring (0013): score/combo from packet header
     // [9]=score [14]=combo multiplier [15]=combo count [26]=window.
-    const lvl = header[25] > 1.5 ? 2 : 1;
+    const lvl = Math.floor(header[25]);
     const score = Math.floor(header[9]);
     const pctNow = header[23] > 0 ? header[24] / header[23] * 100 : 0;
     if (lvl !== scoreLevel || score < lastScore || header[24] < lastDestroyed) {
@@ -826,16 +1023,42 @@ async function start() {
     document.getElementById('combo-count').textContent = Math.floor(header[15]) + ' combo';
     document.getElementById('best').textContent = bestScore.toLocaleString();
     currentLevel = lvl;
-    $('subtitle').textContent = currentLevel === 2
-      ? 'Level 2 · two-story stucco house · unlimited shots'
-      : 'Level 1 · Florida house demolition · unlimited shots';
-    $('level1-btn').classList.toggle('active', currentLevel === 1);
-    $('level2-btn').classList.toggle('active', currentLevel === 2);
-    $('shots').textContent = '∞';
+    const lvlMeta = C.levelById(currentId);
+    const bonusMeta = C.bonusById(currentId);
+    $('subtitle').textContent = mode === 'bonus'
+      ? (bonusMeta ? bonusMeta.name + ' · unlimited balls' : 'Bonus')
+      : (lvlMeta ? `${lvlMeta.id}. ${lvlMeta.name} · goal ${lvlMeta.goal}%` : 'Career');
+    $('money').textContent = money(career.money);
+    $('shots').textContent = mode === 'bonus' ? '∞' : String(ballsLeft);
     const destroyedPct = header[23] > 0 ? Math.floor(header[24] / header[23] * 100) : 0;
     $('remaining').textContent = destroyedPct + '%';
     $('score').textContent = score.toLocaleString();
-    $('fire-btn').disabled = false;  // unlimited balls (0014)
+    $('goal-label').textContent = mode === 'bonus' ? 'Bonus — unlimited balls'
+      : `Goal ${lvlMeta.goal}% · ${pctNow.toFixed(1)}% destroyed`;
+    $('goalfill').style.width = mode === 'bonus' ? '100%'
+      : Math.min(100, pctNow / lvlMeta.goal * 100) + '%';
+    document.querySelectorAll('#ballsel button').forEach((el) => {
+      const t = Number(el.dataset.ball);
+      el.classList.toggle('active', selectedBall === t);
+      el.disabled = !C.ballAvailable(career, t);
+      el.textContent = t === 0 ? 'Standard'
+        : t === 1 ? `Heavy ×${career.inventory.heavy}` : `Explosive ×${career.inventory.explosive}`;
+    });
+    $('fire-btn').disabled = overlayOpen || attemptDone ||
+      (mode === 'campaign' && ballsLeft <= 0) || performance.now() < reloadUntil;
+    // Career end detection: goal reached wins (collapse plays out
+    // briefly); out of balls + settled destruction fails.
+    if (mode === 'campaign' && !attemptDone && !overlayOpen && lvlMeta && lvl === currentId) {
+      const nowMs = performance.now();
+      if (Math.abs(pctNow - lastPctSeen) > 0.05) { lastPctSeen = pctNow; lastPctChangeAt = nowMs; }
+      if (pctNow >= lvlMeta.goal && !endAt) endAt = nowMs + 2000;
+      const settled = ballsLeft <= 0 && header[28] <= 0 &&
+        nowMs - lastPctChangeAt > 2500 && nowMs - lastShotAt > 4000;
+      if ((endAt && nowMs >= endAt) || settled) {
+        attemptDone = true;
+        renderResults(lvlMeta, pctNow, score);
+      }
+    }
     if ((frame++ & 31) === 0) {
       $('fps').textContent = `${fpsEma.toFixed(0)} fps · ${Math.floor(header[11])} instances · ${pcount} particles`;
       // Adaptive resolution
@@ -843,6 +1066,8 @@ async function start() {
       else if (fpsEma > 59 && pixelRatio < Math.min(window.devicePixelRatio || 1, 1.25)) { pixelRatio += 0.25; resize(); }
     }
   }
+  syncUpgrades();
+  renderHome();
   requestAnimationFrame(tick);
 }
 start().catch((err) => {
