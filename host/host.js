@@ -575,23 +575,8 @@ function breakSound(count) {
   noiseBurst(0.16 + Math.min(0.25, count * 0.012), 650 + Math.random() * 1100, 1.1, gain);
   if (count >= 4) thump(Math.min(0.65, 0.25 + count * 0.03));
 }
-function winSound() {
-  if (!audio.ctx) return;
-  const ctx = audio.ctx;
-  [523.25, 659.25, 783.99].forEach((freq, i) => {
-    const osc = ctx.createOscillator();
-    osc.type = 'triangle'; osc.frequency.value = freq;
-    const g = ctx.createGain();
-    const t = ctx.currentTime + i * 0.14;
-    g.gain.setValueAtTime(0.0001, t);
-    g.gain.exponentialRampToValueAtTime(0.28, t + 0.03);
-    g.gain.exponentialRampToValueAtTime(0.001, t + 0.55);
-    osc.connect(g).connect(audio.master);
-    osc.start(t); osc.stop(t + 0.6);
-  });
-}
 function audioTick(header) {
-  const cur = { shots: header[8], destroyed: header[24], shake: header[16], won: header[14] };
+  const cur = { shots: header[8], destroyed: header[24], shake: header[16] };
   const prev = audio.prev;
   audio.prev = cur;
   if (!prev || !audio.ctx) return;
@@ -602,7 +587,6 @@ function audioTick(header) {
   const shakeJump = cur.shake - prev.shake;
   if (shakeJump > 0.30) { thump(0.95); noiseBurst(0.7, 500, 0.5, 0.8, 'lowpass', 60); }
   else if (shakeJump > 0.13) thump(0.5);
-  if (cur.won > 0 && prev.won <= 0) winSound();
 }
 window.addEventListener('pointerdown', ensureAudio);
 window.addEventListener('keydown', ensureAudio);
@@ -625,10 +609,8 @@ for (const key of ['az', 'el', 'power']) {
   $(key).addEventListener('input', (e) => { aim[key] = parseFloat(e.target.value); syncSliders(); });
 }
 $('fire-btn').addEventListener('click', () => { fireQueued = 1; });
-$('again-btn').addEventListener('click', () => { restartQueued = 1; $('banner').classList.remove('show'); });
-$('next-btn').addEventListener('click', () => { levelQueued = currentLevel === 1 ? 2 : 1; $('banner').classList.remove('show'); });
-$('level1-btn').addEventListener('click', () => { levelQueued = 1; $('banner').classList.remove('show'); });
-$('level2-btn').addEventListener('click', () => { levelQueued = 2; $('banner').classList.remove('show'); });
+$('level1-btn').addEventListener('click', () => { levelQueued = 1; });
+$('level2-btn').addEventListener('click', () => { levelQueued = 2; });
 let dragging = null;
 canvas.addEventListener('pointerdown', (e) => { dragging = { x: e.clientX, y: e.clientY, az: aim.az, el: aim.el }; canvas.setPointerCapture(e.pointerId); });
 canvas.addEventListener('pointermove', (e) => {
@@ -678,7 +660,7 @@ async function start() {
   e.cb_init(statePtr);
   window.__canonBlood = { exports: e, statePtr, packetPtr };
 
-  let last = performance.now(), fpsEma = 60, frame = 0, bannerShown = false;
+  let last = performance.now(), fpsEma = 60, frame = 0;
   function tick(now) {
     requestAnimationFrame(tick);
     const dt = Math.min((now - last) / 1000, 0.05); last = now;
@@ -796,25 +778,15 @@ async function start() {
     // HUD
     currentLevel = header[25] > 1.5 ? 2 : 1;
     $('subtitle').textContent = currentLevel === 2
-      ? 'Level 2 · two-story stucco house · unlimited shots · destroy 50%'
-      : 'Level 1 · Florida house demolition · unlimited shots · destroy 50%';
+      ? 'Level 2 · two-story stucco house · unlimited shots'
+      : 'Level 1 · Florida house demolition · unlimited shots';
     $('level1-btn').classList.toggle('active', currentLevel === 1);
     $('level2-btn').classList.toggle('active', currentLevel === 2);
     $('shots').textContent = '∞';
     const destroyedPct = header[23] > 0 ? Math.floor(header[24] / header[23] * 100) : 0;
     $('remaining').textContent = destroyedPct + '%';
     $('score').textContent = Math.floor(header[9]);
-    $('fire-btn').disabled = header[8] <= 0 || header[14] > 0;
-    if ((header[14] > 0 || header[15] > 0) && !bannerShown) {
-      bannerShown = true;
-      $('banner-title').textContent = header[14] > 0 ? `Level ${currentLevel} demolished! 🎉` : 'Out of shots';
-      $('next-btn').textContent = currentLevel === 1 ? 'Next level →' : 'Back to Level 1';
-      $('banner-text').textContent = header[14] > 0
-        ? `${destroyedPct}% of the house destroyed · score ${Math.floor(header[9])}`
-        : `${destroyedPct}% destroyed (need 50%) · score ${Math.floor(header[9])}`;
-      $('banner').classList.add('show');
-    }
-    if (header[14] <= 0 && header[15] <= 0) bannerShown = false;
+    $('fire-btn').disabled = header[8] <= 0;
     if ((frame++ & 31) === 0) {
       $('fps').textContent = `${fpsEma.toFixed(0)} fps · ${Math.floor(header[11])} instances · ${pcount} particles`;
       // Adaptive resolution

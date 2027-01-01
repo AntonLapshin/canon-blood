@@ -143,7 +143,7 @@ Its fidelity does **not** mainly come from solver throughput. Ranked:
   same-level restart stays cached (~1.6 ms L1, ~2.5 ms L2).
 - Level system + Level 2: `reset(level)`, level in state/packet
   headers, `cb_tick` level request (0/1/2), host Level 1/2 buttons,
-  keys 1/2, next-level button on the win banner, R restarts the
+  keys 1/2, R restarts the
   current level. Level 2 reproduces Anton's photo house (two-story
   light warm-gray stucco block, garage wing front-left with taupe
   raised-panel door, recessed coral entry door with glass slit and
@@ -151,18 +151,39 @@ Its fidelity does **not** mainly come from solver throughput. Ranked:
   concrete-tile hip roofs at two heights, second-floor joists/floor
   panels, partition, stairs, sparse furniture, paver
   driveway/walkway, mulch beds, staked tree, lamp post, neighbour
-  silhouettes): 727 bodies, 3157 welds, win at 50%, 14-shot scan
+  silhouettes): 727 bodies, 3157 welds, 14-shot scan
   48.3% (Level 1: 47.2%) — comparable difficulty. Weld thresholds
   are armed with a 1.22x level factor on Level 2 (two-story loads).
 - Cut from Phase B: segmented long members (fascia/joists breaking
   mid-span) and authored-adjacency bonds. Plastic welds still bend
   in the solver but render straight. Revisit if sag visibility
   matters more than another structure.
-- Known settle limit: after a full collapse, rubble KE decays but
-  awake counts stay high for a while (Level 2 scan + 5 s: KE ~56,
-  ~200 awake, score creep ~300). Idle stability is exact (0%
-  destroyed, KE 0, 0 awake over 10 s on both levels); pile jitter
-  is the remaining physics debt.
+- Known settle limit (0011): after a full collapse, rubble KE
+  decays but awake counts stay high for a while (Level 2 scan
+  + 5 s: KE ~56, ~200 awake, score creep ~300). Addressed in
+  0012 below.
+
+- 0012 (Anton playtest): subtle smoke, settle, clean water, no
+  win modal. Particles carry signed alpha (negative = buoyant
+  smoke, fade in/out, max ~0.18); impact bursts cut ~5-25x in
+  count, darker gray-tan, slower, longer-lived; body flash is a
+  faint warm tint (was flash*0.7 white). Default-shot particle
+  peak: L1 3779 -> ~640, L2 15569 -> ~606, bright-white 132/1274
+  -> 0, mean alpha 0.71/0.68 -> 0.14/0.12. Settle root causes:
+  wake() reset the forced-sleep timer, depth-only contact waking,
+  repeated positional teleports, rubble welds preserving authored
+  offsets, fatigue waking sleepers at low stress. Fixes: wake
+  preserves low-speed timer, impact-only waking, positional
+  correction once per substep with more slop, restitution only on
+  hard hits, rubble welds fatigue 5x and pull 0.35x, quiet
+  rubble/low-pile welds inert, stressed welds between sleeping
+  bodies keep fatiguing (hanging roof still falls), loaded welds
+  block sleep. Measured (Node harness): support removal awake
+  0/7 and KE 0/0.1 at 20 s (L1/L2), score flat after 10 s;
+  14-shot scan 41.3%/41.1% destroyed (0011: 47.2/48.3), settle
+  awake 11/17 at +10 s, score flat after +10 s. Gray rock ellipsoids in the
+  water removed; Demolished modal, win lock and confetti removed
+  — firing continues past 50% (permanent Blood test).
 
 ### Phase C — presentation depth
 

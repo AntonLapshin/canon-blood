@@ -36,15 +36,16 @@ animated water, palm fronds), rounded-edge shading, hemisphere
 lighting, ACES tonemapping with a warm grade and vignette,
 shockwave/splash rings, 16,384 particles, and synthesized WebAudio
 impacts (no audio assets; M mutes).
-Unlimited cannonballs; destroy 50% of the house to win. Aim with
+Unlimited cannonballs and no win lock: demolish as long as you
+like, score and destroyed % keep counting past 50%. Aim with
 the sliders or by dragging, scroll for power, FIRE / Space, R restart,
 M mute.
 
 Two levels: Level 1 is the original Florida house; Level 2 is a
 two-story stucco house with a garage wing, coral entry door, louvered
 shutters and gray tile hip roofs (727 bodies). Switch with the
-Level 1 / Level 2 buttons or keys 1/2; the win banner offers the
-next level; R restarts the current level. Both houses use
+Level 1 / Level 2 buttons or keys 1/2; R restarts the current
+level. Both houses use
 load-armed, material-typed welds (see DESTRUCTION-PLAN.md), a swept
 cannonball, and hardness-based local weld cutting on hard impacts.
 

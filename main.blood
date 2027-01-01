@@ -26,7 +26,7 @@ pub const BODY_STRIDE: u64 = 32
 pub const MAX_BALLS: u64 = 8
 pub const BALL_STRIDE: u64 = 10
 pub const MAX_PARTICLES: u64 = 16384
-pub const PARTICLE_STRIDE: u64 = 12
+pub const PARTICLE_STRIDE: u64 = 13
 pub const MAX_INSTANCES: u64 = 3072
 pub const INSTANCE_STRIDE: u64 = 16
 pub const LANE_POINTS: u64 = 160
@@ -113,7 +113,7 @@ pub const MAT_DOOR: f32 = 21.0
 // ------------------------------------------------------------------
 
 // header: [t, az, el, power, shots, score, remaining, recoil, shake,
-//          rng_bits, cam_az, slowmo, won, lost, muzzle_flash,
+//          rng_bits, cam_az, slowmo, reserved, reserved, muzzle_flash,
 //          particle_cursor, total_bodies, destroyed, npairs, nbonds,
 //          arming, gravity_scale, cache_valid, cached_nb,
 //          cached_level, level, reserved...]
@@ -121,21 +121,22 @@ pub const MAT_DOOR: f32 = 21.0
 //   fuse flash half_extents3 inv_inertia_local3 sleep_timer restitution
 //   friction sleeping
 // balls[i*10]:  pos3 vel3 alive age reserved reserved
-// particles[i*12]: pos3 vel3 life max_life size r g b  (alpha from life)
+// particles[i*13]: pos3 vel3 life max_life size r g b alpha
+//   (signed alpha: negative = buoyant smoke, packet alpha = |alpha|)
 // rings[i*6]: pos3 radius alpha kind(0 shock,1 splash)
 @repr(C) @derive(Copy)
 pub struct State {
     pub header: [f32; 32]
     pub bodies: [f32; 24576]
     pub balls: [f32; 80]
-    pub particles: [f32; 196608]
+    pub particles: [f32; 212992]
     pub rings: [f32; 48]
     pub axes: [f32; 6912]
     pub bonds: [f32; 49152]
 }
 
 // header: [cam_pos3, cam_target3, fov, time, shots, score, remaining,
-//          inst_count, part_count, lane_count, won, lost, shake,
+//          inst_count, part_count, lane_count, reserved, reserved, shake,
 //          mesh counts[6] at 17..23, reserved...]
 // instances[i*16]: pos3 scale3 quat4 rgba4 mesh_kind material_id
 //   (grouped by mesh kind in regions box1536/sphere512/cyl512/
@@ -152,7 +153,7 @@ pub struct Packet {
 
 @export("cb_state_size")
 pub fn cb_state_size() -> u32 {
-    1109632
+    1175168
 }
 
 @export("cb_packet_size")
@@ -275,7 +276,10 @@ fn is_glass(kind: f32) -> bool { kind == KIND_GLASS || kind == KIND_GLASS_GRID }
 fn wake(mut s: State, idx: u64) {
     s.bodies[idx * BODY_STRIDE + 27] = 0.0
     s.bodies[idx * BODY_STRIDE + 26] = 0.0
-    s.bodies[idx * BODY_STRIDE + 17] = 0.0
+    // Deliberately NOT resetting bodies[o+17] (low-speed timer):
+    // pile contacts/fatigue waking a slow body every substep used to
+    // restart forced-sleep forever, so rubble never settled (0012).
+    // The timer only resets when the body actually moves fast.
 }
 
 // ------------------------------------------------------------------
@@ -334,16 +338,18 @@ fn weld_pull_scale(kind: f32, yielded: f32) -> f32 {
 // Dust when a weld snaps: colour by weld material, count/speed scaled
 // by standing load and stretch at failure (stress-proportional, 0009).
 fn bond_break_dust(mut s: State, kind: f32, load: f32, err: f32, x: f32, y: f32, z: f32) {
-    let count = clampf(3.0 + load * 36.0 + err * 18.0, 3.0, 14.0).to_u64()
-    let speed = clampf(0.9 + err * 2.2, 0.9, 2.4)
+    // Subtle smoke wisp (0012): few, slow, dark, low alpha. The old
+    // bright splash read as white paint, not dust.
+    let count = clampf(1.0 + load * 10.0 + err * 6.0, 1.0, 5.0).to_u64()
+    let speed = clampf(0.35 + err * 0.9, 0.35, 1.0)
     if kind == WELD_JOINERY {
-        burst(mut s, x, y, z, count, speed, 0.6, 0.22, 0.62, 0.44, 0.26, 0.7)
+        burst(mut s, x, y, z, count, speed, 1.5, 0.30, 0.45, 0.36, 0.27, 0.35, -0.13)
     } else if kind == WELD_PUTTY {
-        burst(mut s, x, y, z, count, speed, 0.5, 0.2, 0.82, 0.9, 0.95, 0.6)
+        burst(mut s, x, y, z, count, speed, 1.3, 0.26, 0.52, 0.56, 0.58, 0.30, -0.16)
     } else if kind == WELD_RIVET {
-        burst(mut s, x, y, z, count, speed, 0.45, 0.16, 0.95, 0.72, 0.3, 0.8)
+        burst(mut s, x, y, z, count, speed * 1.6, 0.5, 0.12, 0.85, 0.58, 0.28, 0.4, 0.45)
     } else {
-        burst(mut s, x, y, z, count, speed, 0.55, 0.27, 0.78, 0.72, 0.62, 0.55)
+        burst(mut s, x, y, z, count, speed, 1.6, 0.34, 0.48, 0.45, 0.40, 0.32, -0.14)
     }
 }
 
@@ -1009,7 +1015,7 @@ pub fn reset(mut s: State, level: f32) {
     for i in 0..48 {
         s.rings[i] = 0.0
     }
-    for i in 0..196608 {
+    for i in 0..212992 {
         s.particles[i] = 0.0
     }
     let n = if level > 1.5 { build_level2(mut s) } else { build_level1(mut s) }
@@ -1089,7 +1095,7 @@ pub fn cb_init(mut s: State) {
 // Particles
 // ------------------------------------------------------------------
 
-fn spawn_particle(mut s: State, x: f32, y: f32, z: f32, vx: f32, vy: f32, vz: f32, life: f32, size: f32, r: f32, g: f32, b: f32) {
+fn spawn_particle(mut s: State, x: f32, y: f32, z: f32, vx: f32, vy: f32, vz: f32, life: f32, size: f32, r: f32, g: f32, b: f32, alpha: f32) {
     // Find a dead slot starting from a rotating cursor in header[15].
     let start = s.header[15].to_u64() % MAX_PARTICLES
     let slot: u64 = MAX_PARTICLES
@@ -1117,15 +1123,16 @@ fn spawn_particle(mut s: State, x: f32, y: f32, z: f32, vx: f32, vy: f32, vz: f3
     s.particles[o + 9] = r
     s.particles[o + 10] = g
     s.particles[o + 11] = b
+    s.particles[o + 12] = alpha
 }
 
-fn burst(mut s: State, x: f32, y: f32, z: f32, count: u64, speed: f32, life: f32, size: f32, r: f32, g: f32, b: f32, up: f32) {
+fn burst(mut s: State, x: f32, y: f32, z: f32, count: u64, speed: f32, life: f32, size: f32, r: f32, g: f32, b: f32, up: f32, alpha: f32) {
     for i in 0..count {
         let a = rand_range(mut s, 0.0, 6.28318)
         let e = rand_range(mut s, -1.0, 1.0)
         let sp = speed * rand_range(mut s, 0.25, 1.0)
         let horiz = sqrtf(1.0 - e * e)
-        spawn_particle(mut s, x, y, z, cosf(a) * horiz * sp, e * sp + up, sinf(a) * horiz * sp, life * rand_range(mut s, 0.5, 1.15), size * rand_range(mut s, 0.6, 1.5), r, g, b)
+        spawn_particle(mut s, x, y, z, cosf(a) * horiz * sp, e * sp + up, sinf(a) * horiz * sp, life * rand_range(mut s, 0.5, 1.15), size * rand_range(mut s, 0.6, 1.5), r, g, b, alpha)
     }
 }
 
@@ -1134,11 +1141,20 @@ fn step_particles(mut s: State, dt: f32) {
         let o = i * PARTICLE_STRIDE
         if s.particles[o + 6] > 0.0 {
             s.particles[o + 6] -= dt
-            s.particles[o + 4] -= 2.2 * dt
-            let drag = 1.0 - 1.6 * dt
-            s.particles[o + 3] *= drag
-            s.particles[o + 4] *= 1.0 - 0.7 * dt
-            s.particles[o + 5] *= drag
+            if s.particles[o + 12] < 0.0 {
+                // Smoke: buoyant, draggy, drifts up and hangs.
+                s.particles[o + 4] += 0.85 * dt
+                let drag = 1.0 - 2.4 * dt
+                s.particles[o + 3] *= drag
+                s.particles[o + 4] *= 1.0 - 1.1 * dt
+                s.particles[o + 5] *= drag
+            } else {
+                s.particles[o + 4] -= 2.2 * dt
+                let drag = 1.0 - 1.6 * dt
+                s.particles[o + 3] *= drag
+                s.particles[o + 4] *= 1.0 - 0.7 * dt
+                s.particles[o + 5] *= drag
+            }
             s.particles[o + 0] += s.particles[o + 3] * dt
             s.particles[o + 1] += s.particles[o + 4] * dt
             s.particles[o + 2] += s.particles[o + 5] * dt
@@ -1159,7 +1175,8 @@ fn aim_dir(az_deg: f32, el_deg: f32, mut out: [f32; 3]) {
 }
 
 fn fire(mut s: State) {
-    if s.header[4] <= 0.0 || s.header[12] > 0.0 {
+    // No win lock (0012): demolish as long as you want.
+    if s.header[4] <= 0.0 {
         return
     }
     let slot: u64 = MAX_BALLS
@@ -1189,18 +1206,18 @@ fn fire(mut s: State) {
     s.balls[o + 6] = 1.0
     s.balls[o + 7] = 0.0
     // Muzzle smoke + sparks + dust ring
-    burst(mut s, s.balls[o + 0], s.balls[o + 1], s.balls[o + 2], 90, 3.2, 1.5, 0.55, 0.92, 0.90, 0.86, 1.2)
-    burst(mut s, s.balls[o + 0], s.balls[o + 1], s.balls[o + 2], 50, 9.0, 0.45, 0.16, 1.0, 0.72, 0.25, 0.0)
-    burst(mut s, CANNON_X, 0.4, 0.0, 40, 4.5, 0.9, 0.7, 0.76, 0.68, 0.52, 0.6)
+    burst(mut s, s.balls[o + 0], s.balls[o + 1], s.balls[o + 2], 42, 2.2, 1.9, 0.52, 0.50, 0.48, 0.45, 0.9, -0.30)
+    burst(mut s, s.balls[o + 0], s.balls[o + 1], s.balls[o + 2], 28, 8.0, 0.4, 0.13, 1.0, 0.68, 0.24, 0.0, 0.65)
+    burst(mut s, CANNON_X, 0.4, 0.0, 14, 2.4, 1.5, 0.55, 0.50, 0.46, 0.40, 0.45, -0.16)
 }
 
 fn explode(mut s: State, bx: f32, by: f32, bz: f32) {
     s.header[8] = clampf(s.header[8] + 0.45, 0.0, 0.65)
     s.header[11] = 0.35
     spawn_ring(mut s, bx, by - 0.4, bz, 0.0)
-    burst(mut s, bx, by, bz, 380, 11.0, 0.8, 0.6, 1.0, 0.55, 0.18, 2.0)
-    burst(mut s, bx, by, bz, 160, 6.0, 1.9, 0.95, 0.35, 0.33, 0.32, 3.2)
-    burst(mut s, bx, by, bz, 120, 16.0, 0.6, 0.14, 1.0, 0.85, 0.4, 0.0)
+    burst(mut s, bx, by, bz, 380, 11.0, 0.8, 0.6, 1.0, 0.55, 0.18, 2.0, 0.75)
+    burst(mut s, bx, by, bz, 160, 5.0, 2.4, 0.95, 0.34, 0.32, 0.31, 2.6, -0.38)
+    burst(mut s, bx, by, bz, 120, 16.0, 0.6, 0.14, 1.0, 0.85, 0.4, 0.0, 0.8)
     let radius: f32 = 5.2
     for i in 0..MAX_BODIES {
         let o = i * BODY_STRIDE
@@ -1218,7 +1235,7 @@ fn explode(mut s: State, bx: f32, by: f32, bz: f32) {
                 s.bodies[o + 10] += rand_range(mut s, -4.0, 4.0) * fall
                 s.bodies[o + 11] += rand_range(mut s, -4.0, 4.0) * fall
                 s.bodies[o + 12] += rand_range(mut s, -4.0, 4.0) * fall
-                s.bodies[o + 19] = 1.0
+                s.bodies[o + 19] = 0.35
                 wake(mut s, i)
                 if s.bodies[o + 13] == KIND_BARREL && s.bodies[o + 18] <= 0.0 {
                     s.bodies[o + 18] = 0.12
@@ -1236,7 +1253,7 @@ fn shatter(mut s: State, idx: u64) {
     if s.bodies[o + 16] <= 0.0 {
         return
     }
-    burst(mut s, s.bodies[o + 0], s.bodies[o + 1], s.bodies[o + 2], 70, 5.0, 0.8, 0.18, 0.75, 0.92, 1.0, 1.0)
+    burst(mut s, s.bodies[o + 0], s.bodies[o + 1], s.bodies[o + 2], 24, 3.4, 0.7, 0.13, 0.58, 0.72, 0.80, 0.6, 0.38)
     clear_body(mut s, idx, 80.0)
 }
 
@@ -1378,7 +1395,9 @@ fn solve_pair(mut s: State, a: u64, b: u64, nx: f32, ny: f32, nz: f32, depth: f3
     point_vel(mut s, a, px, py, pz, mut va0)
     point_vel(mut s, b, px, py, pz, mut vb0)
     let vn0 = (vb0[0] - va0[0]) * nx + (vb0[1] - va0[1]) * ny + (vb0[2] - va0[2]) * nz
-    let strong = vn0 < -1.1 || depth > 0.09
+    // Wake only on a real impact. Waking on depth alone (0011: >0.09)
+    // kept every pile contact awake forever, resetting settle timers.
+    let strong = vn0 < -1.7 || depth > 0.24
     if strong {
         wake(mut s, a)
         wake(mut s, b)
@@ -1389,7 +1408,7 @@ fn solve_pair(mut s: State, a: u64, b: u64, nx: f32, ny: f32, nz: f32, depth: f3
         return vn0
     }
     // Positional correction (split by inverse mass, with slop)
-    let corr = positional * clampf(depth - 0.01, 0.0, 0.5) * 0.5 / (inv_a + inv_b)
+    let corr = positional * clampf(depth - 0.025, 0.0, 0.28) * 0.34 / (inv_a + inv_b)
     s.bodies[oa + 0] -= nx * corr * inv_a
     s.bodies[oa + 1] -= ny * corr * inv_a
     s.bodies[oa + 2] -= nz * corr * inv_a
@@ -1407,7 +1426,7 @@ fn solve_pair(mut s: State, a: u64, b: u64, nx: f32, ny: f32, nz: f32, depth: f3
     if vn >= 0.0 {
         return vn
     }
-    let rest = if -vn > 2.2 { (body_restitution(s.bodies[oa + 13]) + body_restitution(s.bodies[ob + 13])) * 0.5 } else { 0.0 }
+    let rest = if -vn > 3.4 { (body_restitution(s.bodies[oa + 13]) + body_restitution(s.bodies[ob + 13])) * 0.3 } else { 0.0 }
     let ang_a = if inv_a > 0.0 { angular_term(mut s, a, px, py, pz, nx, ny, nz) } else { 0.0 }
     let ang_b = if inv_b > 0.0 { angular_term(mut s, b, px, py, pz, nx, ny, nz) } else { 0.0 }
     let kn = inv_a + inv_b + ang_a + ang_b
@@ -1442,7 +1461,7 @@ fn solve_pair(mut s: State, a: u64, b: u64, nx: f32, ny: f32, nz: f32, depth: f3
 fn solve_static(mut s: State, a: u64, nx: f32, ny: f32, nz: f32, depth: f32, px: f32, py: f32, pz: f32) -> f32 {
     let oa = a * BODY_STRIDE
     let inv_a = 1.0 / s.bodies[oa + 14]
-    let corr = clampf(depth - 0.008, 0.0, 0.4) * 0.55
+    let corr = clampf(depth - 0.02, 0.0, 0.25) * 0.42
     s.bodies[oa + 0] += nx * corr
     s.bodies[oa + 1] += ny * corr
     s.bodies[oa + 2] += nz * corr
@@ -1452,7 +1471,7 @@ fn solve_static(mut s: State, a: u64, nx: f32, ny: f32, nz: f32, depth: f32, px:
     if vn >= 0.0 {
         return vn
     }
-    let rest = if -vn > 2.4 { body_restitution(s.bodies[oa + 13]) } else { 0.0 }
+    let rest = if -vn > 3.6 { body_restitution(s.bodies[oa + 13]) * 0.6 } else { 0.0 }
     let kn = inv_a + angular_term(mut s, a, px, py, pz, nx, ny, nz)
     let j = -(1.0 + rest) * vn / kn
     apply_impulse(mut s, a, px, py, pz, nx * j, ny * j, nz * j)
@@ -1597,28 +1616,31 @@ fn impact_effects(mut s: State, idx: u64, impact: f32, px: f32, py: f32, pz: f32
         return
     }
     let o = idx * BODY_STRIDE
-    if impact > 3.4 {
-        // Dust proportional to impact stress: slight collisions make
-        // a wisp, hard hits make a cloud.
-        let strength = impact - 3.4
-        s.bodies[o + 19] = clampf(impact / 11.0, 0.15, 1.0)
-        let count = clampf(3.0 + strength * 7.0, 3.0, 85.0).to_u64()
-        burst(mut s, px, py, pz, count, clampf(1.1 + strength * 0.45, 1.1, 5.0), clampf(0.4 + strength * 0.06, 0.4, 1.0), clampf(0.15 + strength * 0.035, 0.15, 0.48), 0.72, 0.66, 0.55, 0.7)
+    if impact > 4.2 && s.bodies[o + 19] <= 0.12 {
+        // Subtle smoke proportional to impact stress (0012): a faint
+        // gray wisp on a hard hit, nothing on a slight collision.
+        // The flash field doubles as a per-body cooldown so a resting
+        // contact does not re-burst every substep (0011 peaked at
+        // ~15.6k live particles on Level 2, alpha 0.85, near-white).
+        let strength = impact - 4.2
+        s.bodies[o + 19] = clampf(impact / 22.0, 0.18, 0.55)
+        let count = clampf(1.0 + strength * 1.1, 1.0, 13.0).to_u64()
+        burst(mut s, px, py, pz, count, clampf(0.45 + strength * 0.13, 0.45, 1.7), clampf(1.1 + strength * 0.09, 1.1, 2.1), clampf(0.24 + strength * 0.018, 0.24, 0.44), 0.44, 0.42, 0.39, 0.30, -0.15)
     }
     if is_glass(s.bodies[o + 13]) && impact > 4.2 {
         shatter(mut s, idx)
     }
     if s.bodies[o + 13] == KIND_DRYWALL && impact > 3.6 {
-        burst(mut s, px, py, pz, 90, 3.4, 0.9, 0.5, 0.93, 0.91, 0.86, 1.4)
+        burst(mut s, px, py, pz, 16, 1.7, 1.6, 0.42, 0.56, 0.54, 0.50, 0.55, -0.18)
         clear_body(mut s, idx, points_for(KIND_DRYWALL))
     }
     if is_tile(s.bodies[o + 13]) && impact > 6.8 {
         let gray = s.bodies[o + 13] == KIND_TILE_GRAY
-        burst(mut s, px, py, pz, 70, 4.2, 0.8, 0.42, if gray { 0.55 } else { 0.72 }, if gray { 0.55 } else { 0.38 }, if gray { 0.57 } else { 0.24 }, 1.3)
+        burst(mut s, px, py, pz, 14, 2.0, 1.4, 0.36, if gray { 0.44 } else { 0.55 }, if gray { 0.44 } else { 0.34 }, if gray { 0.46 } else { 0.25 }, 0.55, -0.17)
         clear_body(mut s, idx, points_for(KIND_TILE))
     }
     if is_block(s.bodies[o + 13]) && impact > 9.0 {
-        burst(mut s, px, py, pz, 55, 3.6, 0.85, 0.48, 0.88, 0.8, 0.66, 1.2)
+        burst(mut s, px, py, pz, 10, 1.8, 1.6, 0.42, 0.52, 0.48, 0.42, 0.5, -0.17)
     }
     if s.bodies[o + 13] == KIND_BARREL && impact > 5.5 && s.bodies[o + 18] <= 0.0 {
         s.bodies[o + 18] = 0.05
@@ -1748,8 +1770,8 @@ fn step_physics(mut s: State, dt: f32) {
             s.balls[bo + 0] += s.balls[bo + 3] * dt
             s.balls[bo + 1] += s.balls[bo + 4] * dt
             s.balls[bo + 2] += s.balls[bo + 5] * dt
-            if s.balls[bo + 7] < 2.5 {
-                spawn_particle(mut s, s.balls[bo + 0], s.balls[bo + 1], s.balls[bo + 2], 0.0, 0.4, 0.0, 0.55, 0.34, 0.9, 0.88, 0.84)
+            if s.balls[bo + 7] < 2.5 && rand01(mut s) < 0.30 {
+                spawn_particle(mut s, s.balls[bo + 0], s.balls[bo + 1], s.balls[bo + 2], 0.0, 0.25, 0.0, 0.85, 0.24, 0.52, 0.50, 0.47, -0.12)
             }
             let floor = surface_y(s.balls[bo + 0], s.balls[bo + 2])
             if floor > -100.0 && s.balls[bo + 1] < floor + BALL_R && s.balls[bo + 4] < 0.0 {
@@ -1759,13 +1781,13 @@ fn step_physics(mut s: State, dt: f32) {
                 s.balls[bo + 3] *= 0.82
                 s.balls[bo + 5] *= 0.82
                 if impact > 2.0 {
-                    burst(mut s, s.balls[bo + 0], floor + 0.15, s.balls[bo + 2], 16, 2.6, 0.6, 0.42, 0.8, 0.74, 0.6, 1.0)
+                    burst(mut s, s.balls[bo + 0], floor + 0.15, s.balls[bo + 2], 5, 1.2, 1.3, 0.36, 0.50, 0.46, 0.40, 0.45, -0.15)
                 }
             }
             let ex = s.balls[bo + 0] / 31.0
             let ez = s.balls[bo + 2] / 21.5
             if ex * ex + ez * ez > 1.0 && s.balls[bo + 1] < SEA_Y + 0.3 {
-                burst(mut s, s.balls[bo + 0], SEA_Y + 0.4, s.balls[bo + 2], 70, 3.6, 0.95, 0.44, 0.65, 0.85, 1.0, 3.6)
+                burst(mut s, s.balls[bo + 0], SEA_Y + 0.4, s.balls[bo + 2], 36, 3.2, 0.9, 0.40, 0.58, 0.76, 0.90, 3.2, 0.42)
                 spawn_ring(mut s, s.balls[bo + 0], SEA_Y + 0.12, s.balls[bo + 2], 1.0)
                 s.balls[bo + 6] = 0.0
             }
@@ -1829,13 +1851,18 @@ fn step_physics(mut s: State, dt: f32) {
             }
             let speed2 = s.bodies[o + 3] * s.bodies[o + 3] + s.bodies[o + 4] * s.bodies[o + 4] + s.bodies[o + 5] * s.bodies[o + 5]
             let ang2 = s.bodies[o + 10] * s.bodies[o + 10] + s.bodies[o + 11] * s.bodies[o + 11] + s.bodies[o + 12] * s.bodies[o + 12]
-            if speed2 < 16.0 && ang2 < 25.0 {
-                // Pile damping (dt-scaled, horizontal+angular only):
-                // rubble bleeds energy instead of jittering for minutes.
-                let pile = 1.0 - 8.0 * dt
+            if speed2 < 36.0 && ang2 < 36.0 {
+                // Pile damping (dt-scaled, horizontal+angular): rubble
+                // bleeds energy instead of jittering for minutes.
+                // Vertical is only damped at low total speed, so a
+                // falling body never slow-motion sinks (0012).
+                let pile = 1.0 - 7.0 * dt
                 s.bodies[o + 3] *= pile
                 s.bodies[o + 5] *= pile
-                let apile = 1.0 - 10.0 * dt
+                if speed2 < 4.0 {
+                    s.bodies[o + 4] *= 1.0 - 3.5 * dt
+                }
+                let apile = 1.0 - 11.0 * dt
                 s.bodies[o + 10] *= apile
                 s.bodies[o + 11] *= apile
                 s.bodies[o + 12] *= apile
@@ -1868,9 +1895,13 @@ fn step_physics(mut s: State, dt: f32) {
             // sleeps even if pile jitter keeps it above the strict
             // thresholds (bodies[o+17] is the low-speed timer).
             // Weld fatigue / hard contacts wake it again.
-            if speed2 < 1.44 && ang2 < 2.25 {
+            // Forced sleep, but never for a body still near its
+            // authored height up in the air: that may be hanging
+            // structure whose welds must fatigue and drop it.
+            let hanging = s.bodies[o + 1] > 2.2 && s.bodies[o + 29] - s.bodies[o + 1] < 1.0 && s.bodies[o + 31] <= 0.0
+            if speed2 < 1.96 && ang2 < 3.24 && !hanging {
                 s.bodies[o + 17] += dt
-                if s.bodies[o + 17] > 0.6 {
+                if s.bodies[o + 17] > 0.45 {
                     s.bodies[o + 27] = 1.0
                     s.bodies[o + 3] = 0.0
                     s.bodies[o + 4] = 0.0
@@ -1968,15 +1999,22 @@ fn step_physics(mut s: State, dt: f32) {
                 }
                 continue
             }
-            if s.bodies[oa + 27] > 0.0 && s.bodies[ob + 27] > 0.0 && !arming {
-                continue
-            }
             let ex = (s.bodies[ob + 0] - s.bodies[oa + 0]) - s.bonds[bo + 2]
             let ey = (s.bodies[ob + 1] - s.bodies[oa + 1]) - s.bonds[bo + 3]
             let ez = (s.bodies[ob + 2] - s.bodies[oa + 2]) - s.bonds[bo + 4]
-            let err = sqrtf(ex * ex + ey * ey + ez * ez)
+            let err2 = ex * ex + ey * ey + ez * ez
             let wk = s.bonds[bo + 7]
             let break_err = s.bonds[bo + 8]
+            if s.bodies[oa + 27] > 0.0 && s.bodies[ob + 27] > 0.0 && !arming {
+                // Both asleep: normally skip (intact house err = 0).
+                // But a stretched weld between sleeping bodies is
+                // hanging structure — fatigue must keep progressing
+                // or it freezes mid-air forever (0012 roof fix).
+                if err2 <= 0.0004 || err2 <= break_err * break_err * 0.09 {
+                    continue
+                }
+            }
+            let err = sqrtf(err2)
             if arming {
                 if err > s.bonds[bo + 10] {
                     s.bonds[bo + 10] = err
@@ -1992,17 +2030,44 @@ fn step_physics(mut s: State, dt: f32) {
                 // hanging on stretched welds (0010 playtest: roof
                 // stayed up) fails in ~0.5-2 s instead of holding
                 // forever at err just under the old 0.06 trigger.
-                // Intact house is unaffected: both partners asleep
-                // skips this loop entirely.
+                // Intact house is unaffected: authored err = 0, so
+                // sleeping welds skip above; only stretched welds
+                // between sleeping bodies keep fatiguing.
                 let stress = err / break_err
-                let fatigue_rate = clampf(stress * 1.0, 0.0, 1.0)
+                // Rubble welds: once both pieces are already counted
+                // destroyed, the joint is debris glue, not structure —
+                // fatigue it away fast instead of letting authored
+                // offsets yank the pile around forever (0012 settle).
+                let rubble = s.bodies[oa + 31] > 0.0 && s.bodies[ob + 31] > 0.0
+                // Quiet pile: both pieces slow and stretch small —
+                // the weld goes inert (no fatigue, no waking, weak
+                // pull below) so the pile can actually sleep. A real
+                // impact wakes the bodies and the weld resumes.
+                let va2 = s.bodies[oa + 3] * s.bodies[oa + 3] + s.bodies[oa + 4] * s.bodies[oa + 4] + s.bodies[oa + 5] * s.bodies[oa + 5]
+                let vb2 = s.bodies[ob + 3] * s.bodies[ob + 3] + s.bodies[ob + 4] * s.bodies[ob + 4] + s.bodies[ob + 5] * s.bodies[ob + 5]
+                // Quiet only for rubble / low pile — never for a
+                // hanging structure still near authored height, or
+                // fatigue would never snap it down (roof regression).
+                let low_pile = s.bodies[oa + 1] < 2.1 && s.bodies[ob + 1] < 2.1
+                let quiet = (rubble || low_pile) && va2 < 0.64 && vb2 < 0.64 && err < 0.20 && stress < 0.75
+                let fatigue_rate = clampf(stress * 1.12, 0.0, 1.0)
                     * if s.bonds[bo + 11] > 0.0 { 1.8 } else if weld_is_plastic(wk) { 0.85 } else { 1.0 }
-                if err > 0.045 {
+                    * if rubble { 5.0 } else { 1.0 }
+                if err > 0.018 && !quiet {
                     s.bonds[bo + 5] += fatigue_rate
+                    // A loaded weld keeps its bodies from sleeping:
+                    // otherwise a hanging frame freezes before fatigue
+                    // can snap it (0012 roof regression).
+                    if stress > 0.35 {
+                        s.bodies[oa + 26] = 0.0
+                        s.bodies[ob + 26] = 0.0
+                        s.bodies[oa + 17] = 0.0
+                        s.bodies[ob + 17] = 0.0
+                    }
                 } else {
                     s.bonds[bo + 5] *= 0.98
                 }
-                if s.bonds[bo + 5] > 220.0 {
+                if s.bonds[bo + 5] > 130.0 && stress > 0.38 {
                     // Load transfer: a hanging body must not anchor on
                     // a sleeping partner indefinitely. Wake only the
                     // sleeping partner (waking both every substep
@@ -2010,15 +2075,15 @@ fn step_physics(mut s: State, dt: f32) {
                     if s.bodies[oa + 27] > 0.0 { wake(mut s, a) }
                     if s.bodies[ob + 27] > 0.0 { wake(mut s, b) }
                 }
-                if s.bonds[bo + 5] > 700.0 {
+                if s.bonds[bo + 5] > 480.0 {
                     wake(mut s, a)
                     wake(mut s, b)
-                    if err > break_err * 0.55 {
+                    if err > break_err * if rubble { 0.30 } else { 0.36 } {
                         s.bonds[bo + 6] = 0.0
                         bond_break_dust(mut s, wk, s.bonds[bo + 10], err, (s.bodies[oa + 0] + s.bodies[ob + 0]) * 0.5, (s.bodies[oa + 1] + s.bodies[ob + 1]) * 0.5, (s.bodies[oa + 2] + s.bodies[ob + 2]) * 0.5)
                         continue
                     }
-                    s.bonds[bo + 5] = 350.0
+                    s.bonds[bo + 5] = 240.0
                 }
                 if err > break_err {
                     s.bonds[bo + 6] = 0.0
@@ -2043,9 +2108,19 @@ fn step_physics(mut s: State, dt: f32) {
                 let inv_b = if s.bodies[ob + 27] > 0.0 && !arming { 0.0 } else { 1.0 / s.bodies[ob + 14] }
                 let wsum = inv_a + inv_b
                 if wsum > 0.0 {
-                    // Positional pull (fraction per substep) + damping,
-                    // scaled by weld kind / yielded state.
-                    let pull = 0.08 * weld_pull_scale(wk, s.bonds[bo + 11]) / wsum
+                    // Positional pull + damping, scaled by weld kind /
+                    // yielded state, substep dt, and pile quietness:
+                    // a slow pile with small stretch gets a near-inert
+                    // weld so springs stop injecting jitter (0012).
+                    let pva2 = s.bodies[oa + 3] * s.bodies[oa + 3] + s.bodies[oa + 4] * s.bodies[oa + 4] + s.bodies[oa + 5] * s.bodies[oa + 5]
+                    let pvb2 = s.bodies[ob + 3] * s.bodies[ob + 3] + s.bodies[ob + 4] * s.bodies[ob + 4] + s.bodies[ob + 5] * s.bodies[ob + 5]
+                    let plow = s.bodies[oa + 1] < 2.1 && s.bodies[ob + 1] < 2.1
+                    let prubble2 = s.bodies[oa + 31] > 0.0 && s.bodies[ob + 31] > 0.0
+                    let pquiet = if !arming && (prubble2 || plow) && pva2 < 0.64 && pvb2 < 0.64 && err < 0.20 { 0.15 } else { 1.0 }
+                    let prubble = if !arming && s.bodies[oa + 31] > 0.0 && s.bodies[ob + 31] > 0.0 { 0.35 } else { 1.0 }
+                    let dt_scale = clampf(dt / 0.0056, 0.5, 1.0)
+                    let damp_scale = clampf(dt / 0.0056, 0.5, 1.0)
+                    let pull = 0.085 * weld_pull_scale(wk, s.bonds[bo + 11]) * pquiet * prubble * dt_scale / wsum
                     s.bodies[oa + 0] += ex * pull * inv_a
                     s.bodies[oa + 1] += ey * pull * inv_a
                     s.bodies[oa + 2] += ez * pull * inv_a
@@ -2055,7 +2130,7 @@ fn step_physics(mut s: State, dt: f32) {
                     let rvx = s.bodies[ob + 3] - s.bodies[oa + 3]
                     let rvy = s.bodies[ob + 4] - s.bodies[oa + 4]
                     let rvz = s.bodies[ob + 5] - s.bodies[oa + 5]
-                    let damp = 0.55 / wsum
+                    let damp = 0.55 * damp_scale / wsum
                     s.bodies[oa + 3] += rvx * damp * inv_a
                     s.bodies[oa + 4] += rvy * damp * inv_a
                     s.bodies[oa + 5] += rvz * damp * inv_a
@@ -2065,7 +2140,7 @@ fn step_physics(mut s: State, dt: f32) {
                     let rwx = s.bodies[ob + 10] - s.bodies[oa + 10]
                     let rwy = s.bodies[ob + 11] - s.bodies[oa + 11]
                     let rwz = s.bodies[ob + 12] - s.bodies[oa + 12]
-                    let adamp = 0.30 / wsum
+                    let adamp = 0.30 * damp_scale / wsum
                     s.bodies[oa + 10] += rwx * adamp * inv_a
                     s.bodies[oa + 11] += rwy * adamp * inv_a
                     s.bodies[oa + 12] += rwz * adamp * inv_a
@@ -2094,10 +2169,12 @@ fn step_physics(mut s: State, dt: f32) {
                     let npts2 = if want_manifold { manifold_corners(mut s, j, i, mut pts, npts) } else { 0 }
                     let worst_vn: f32 = 0.0
                     if npts2 == 0 {
-                        worst_vn = solve_pair(mut s, i, j, hit[0], hit[1], hit[2], hit[3], hit[4], hit[5], hit[6], 1.0)
+                        // Positional correction once per substep, not
+                        // per iteration (repeated teleports popped piles).
+                        worst_vn = solve_pair(mut s, i, j, hit[0], hit[1], hit[2], hit[3], hit[4], hit[5], hit[6], if iter == 0 { 1.0 } else { 0.0 })
                     } else {
                         for ppi in 0..npts2 {
-                            let positional = if ppi == 0 { 1.0 } else { 0.0 }
+                            let positional = if ppi == 0 && iter == 0 { 1.0 } else { 0.0 }
                             let vn = solve_pair(mut s, i, j, hit[0], hit[1], hit[2], hit[3], pts[ppi * 3 + 0], pts[ppi * 3 + 1], pts[ppi * 3 + 2], positional)
                             if vn < worst_vn {
                                 worst_vn = vn
@@ -2228,9 +2305,9 @@ fn step_physics(mut s: State, dt: f32) {
                                         if vn < -7.0 {
                                             s.header[8] = clampf(s.header[8] + clampf(-vn / 90.0, 0.0, 0.22), 0.0, 0.5)
                                         }
-                                        if vn < -6.0 {
-                                            let bcount = clampf((-vn - 6.0) * 4.0, 4.0, 70.0).to_u64()
-                                            burst(mut s, px, py, pz, bcount, clampf(1.6 + (-vn) * 0.14, 1.6, 5.2), 0.6, clampf(0.18 + (-vn) * 0.012, 0.18, 0.42), 0.8, 0.72, 0.58, 0.9)
+                                        if vn < -7.0 {
+                                            let bcount = clampf((-vn - 7.0) * 0.55, 2.0, 12.0).to_u64()
+                                            burst(mut s, px, py, pz, bcount, clampf(0.7 + (-vn) * 0.05, 0.7, 2.0), 1.5, clampf(0.26 + (-vn) * 0.006, 0.26, 0.44), 0.47, 0.44, 0.40, 0.4, -0.16)
                                         }
                                         impact_effects(mut s, i, -vn, px, py, pz)
                                         cut_welds_around(mut s, px, py, pz, -vn)
@@ -2281,14 +2358,14 @@ fn step_physics(mut s: State, dt: f32) {
             let disp2 = dx * dx + dy * dy + dz * dz
             if disp2 > 2.6 || s.bodies[o + 9] < 0.80 {
                 mark_destroyed(mut s, i)
-                burst(mut s, s.bodies[o + 0], s.bodies[o + 1], s.bodies[o + 2], 6, 1.4, 0.6, 0.34, 0.78, 0.72, 0.62, 0.65)
+                burst(mut s, s.bodies[o + 0], s.bodies[o + 1], s.bodies[o + 2], 2, 0.7, 1.3, 0.32, 0.50, 0.46, 0.41, 0.35, -0.13)
             }
         }
         if s.bodies[o + 16] > 0.0 {
             let ex = s.bodies[o + 0] / 31.0
             let ez = s.bodies[o + 2] / 21.5
             if ex * ex + ez * ez > 1.0 && s.bodies[o + 1] < SEA_Y + 0.3 {
-                burst(mut s, s.bodies[o + 0], SEA_Y + 0.4, s.bodies[o + 2], 60, 3.4, 0.95, 0.46, 0.65, 0.85, 1.0, 3.4)
+                burst(mut s, s.bodies[o + 0], SEA_Y + 0.4, s.bodies[o + 2], 30, 3.0, 0.9, 0.42, 0.58, 0.76, 0.90, 3.0, 0.42)
                 spawn_ring(mut s, s.bodies[o + 0], SEA_Y + 0.12, s.bodies[o + 2], 1.0)
                 clear_body(mut s, i, points_for(s.bodies[o + 13]))
             }
@@ -2359,7 +2436,7 @@ fn arm_bonds(mut s: State) {
         s.bodies[o + 27] = 1.0
         s.bodies[o + 31] = 0.0
     }
-    for i in 0..196608 {
+    for i in 0..212992 {
         s.particles[i] = 0.0
     }
     for i in 0..80 {
@@ -2523,9 +2600,11 @@ fn body_color(kind: f32, flash: f32, idx: u64, mut out: [f32; 4]) {
     // change as the piece moves, unlike a world-position hash).
     let var = 0.90 + hash01(idx.to_f32() * 12.9898) * 0.20
     let warm = 0.97 + hash01(idx.to_f32() * 78.233) * 0.06
-    out[0] = clampf(out[0] * var * warm + flash * 0.7, 0.0, 1.6)
-    out[1] = clampf(out[1] * var + flash * 0.7, 0.0, 1.6)
-    out[2] = clampf(out[2] * var / warm + flash * 0.7, 0.0, 1.6)
+    // Faint warm tint only (0012): flash * 0.7 whitened whole pieces
+    // on every hit — half of the "white splash" Anton flagged.
+    out[0] = clampf(out[0] * var * warm + flash * 0.10, 0.0, 1.6)
+    out[1] = clampf(out[1] * var + flash * 0.06, 0.0, 1.6)
+    out[2] = clampf(out[2] * var / warm + flash * 0.02, 0.0, 1.6)
 }
 
 fn slab_glow_y() -> f32 { 2.42 }
@@ -2705,7 +2784,7 @@ fn build_packet(mut s: State, mut p: Packet) {
         let fs = 1.6 * s.header[14] + 0.4
         emit_instance(mut p, mut counts, MESH_SPHERE, fx, fy, fz, fs, fs, fs, 0.0, 0.0, 0.0, 1.0, 1.8, 1.15, 0.45, 0.85, MAT_PLAIN)
     }
-    // Scenery: pines, rocks, lanterns, spare balls, clouds
+    // Scenery: pines, lanterns, spare balls, clouds
     for i in 0..14 {
         let a = i.to_f32() * 2.39996
         let rad = 15.5 + (i % 5).to_f32() * 1.6
@@ -2720,12 +2799,8 @@ fn build_packet(mut s: State, mut p: Packet) {
             emit_instance(mut p, mut counts, MESH_CONE, x, h * 0.45 + h * 0.58, z, 1.6, h * 0.5, 1.6, 0.0, 0.0, 0.0, 1.0, 0.20, 0.50, 0.26, 1.0, MAT_LEAF)
         }
     }
-    for i in 0..8 {
-        let a = i.to_f32() * 1.71 + 0.6
-        let x = cosf(a) * 25.0
-        let z = sinf(a) * 16.5
-        emit_instance(mut p, mut counts, MESH_SPHERE, x, 0.1, z, 1.6, 0.9, 1.3, 0.0, 0.0, 0.0, 1.0, 0.50, 0.50, 0.52, 1.0, MAT_ROCK)
-    }
+    // (0012: gray rock ellipsoids in the water removed — they read
+    // as concrete blocks floating left/right of the island.)
     for i in 0..6 {
         let cx = -34.0 + i.to_f32() * 15.0 + sinf(t * 0.05 + i.to_f32()) * 2.0
         let cy = 17.0 + (i % 3).to_f32() * 3.0
@@ -2782,13 +2857,20 @@ fn build_packet(mut s: State, mut p: Packet) {
             p.particles[po + 4] = s.particles[o + 9]
             p.particles[po + 5] = s.particles[o + 10]
             p.particles[po + 6] = s.particles[o + 11]
-            p.particles[po + 7] = clampf(frac * 1.4, 0.0, 0.85)
+            let a_scale = absf(s.particles[o + 12])
+            if s.particles[o + 12] < 0.0 {
+                // Smoke fades in, then out; never opaque.
+                let age = 1.0 - frac
+                p.particles[po + 7] = a_scale * clampf(age * 5.0, 0.0, 1.0) * clampf(frac * 2.2, 0.0, 1.0)
+            } else {
+                p.particles[po + 7] = clampf(frac * 1.4, 0.0, 0.85) * a_scale
+            }
             pcount += 1
         }
     }
     // Aiming lane (ballistic preview)
     let lane_count: u64 = 0
-    if s.header[4] > 0.0 && s.header[12] <= 0.0 {
+    if s.header[4] > 0.0 {
         let dir2: [f32; 3] = [0.0, 0.0, 0.0]
         aim_dir(s.header[1], s.header[2], mut dir2)
         let power = s.header[3]
@@ -2889,26 +2971,10 @@ pub fn cb_tick(mut s: State, mut p: Packet, dt_in: f32, fire_req: u32, restart_r
     }
     // Ambient motes
     if rand01(mut s) < 0.55 {
-        spawn_particle(mut s, rand_range(mut s, -16.0, 16.0), rand_range(mut s, 0.5, 7.0), rand_range(mut s, -9.0, 9.0), 0.25, 0.12, 0.0, 3.2, 0.09, 1.0, 0.92, 0.70)
+        spawn_particle(mut s, rand_range(mut s, -16.0, 16.0), rand_range(mut s, 0.5, 7.0), rand_range(mut s, -9.0, 9.0), 0.25, 0.12, 0.0, 3.2, 0.07, 0.95, 0.88, 0.68, 0.20)
     }
-    // Win at 65% destroyed; lose when out of shots and balls
-    if s.header[16] > 0.0 && s.header[17] >= s.header[16] * 0.50 && s.header[12] <= 0.0 {
-        s.header[12] = 1.0
-        burst(mut s, 8.25, 6.4, 0.0, 420, 9.0, 1.7, 0.3, 1.0, 0.8, 0.3, 4.2)
-        burst(mut s, 5.0, 7.4, -3.0, 260, 7.5, 1.6, 0.28, 0.45, 0.85, 1.0, 3.6)
-        burst(mut s, 11.5, 7.4, 3.0, 260, 7.5, 1.6, 0.28, 1.0, 0.45, 0.65, 3.6)
-    }
-    if s.header[4] <= 0.0 && s.header[12] <= 0.0 {
-        let any_ball = false
-        for i in 0..MAX_BALLS {
-            if s.balls[i * BALL_STRIDE + 6] > 0.0 {
-                any_ball = true
-            }
-        }
-        if !any_ball {
-            s.header[13] = 1.0
-        }
-    }
+    // No win/lose state (0012): unlimited demolition, score and
+    // destroyed % simply keep counting past 50%.
     build_packet(mut s, mut p)
 }
 
@@ -2920,7 +2986,7 @@ pub fn main() {
 // ------------------------------------------------------------------
 
 test "house resets with bodies and shots" {
-    let s = State { header: [0.0; 32], bodies: [0.0; 24576], balls: [0.0; 80], particles: [0.0; 196608], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let s = State { header: [0.0; 32], bodies: [0.0; 24576], balls: [0.0; 80], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
     reset(mut s, 1.0)
     assert s.header[6] > 350.0
     assert s.header[6] < 768.0
@@ -2929,7 +2995,7 @@ test "house resets with bodies and shots" {
 }
 
 test "firing consumes a shot and spawns a ball" {
-    let s = State { header: [0.0; 32], bodies: [0.0; 24576], balls: [0.0; 80], particles: [0.0; 196608], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let s = State { header: [0.0; 32], bodies: [0.0; 24576], balls: [0.0; 80], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
     reset(mut s, 1.0)
     fire(mut s)
     assert s.header[4] == 9998.0
@@ -2937,8 +3003,8 @@ test "firing consumes a shot and spawns a ball" {
 }
 
 test "simulation is deterministic and finite" {
-    let a = State { header: [0.0; 32], bodies: [0.0; 24576], balls: [0.0; 80], particles: [0.0; 196608], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
-    let b = State { header: [0.0; 32], bodies: [0.0; 24576], balls: [0.0; 80], particles: [0.0; 196608], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let a = State { header: [0.0; 32], bodies: [0.0; 24576], balls: [0.0; 80], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let b = State { header: [0.0; 32], bodies: [0.0; 24576], balls: [0.0; 80], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
     let pa = Packet { header: [0.0; 32], instances: [0.0; 49152], particles: [0.0; 131072], lane: [0.0; 480] }
     let pb = Packet { header: [0.0; 32], instances: [0.0; 49152], particles: [0.0; 131072], lane: [0.0; 480] }
     reset(mut a, 1.0)
@@ -2957,7 +3023,7 @@ test "simulation is deterministic and finite" {
 }
 
 test "welds are load-armed and authored state restored" {
-    let s = State { header: [0.0; 32], bodies: [0.0; 24576], balls: [0.0; 80], particles: [0.0; 196608], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let s = State { header: [0.0; 32], bodies: [0.0; 24576], balls: [0.0; 80], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
     reset(mut s, 1.0)
     assert s.header[20] == 0.0
     assert s.header[19] > 1500.0
@@ -3014,7 +3080,7 @@ test "welds are load-armed and authored state restored" {
 }
 
 test "house settles stable and sleeps" {
-    let s = State { header: [0.0; 32], bodies: [0.0; 24576], balls: [0.0; 80], particles: [0.0; 196608], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let s = State { header: [0.0; 32], bodies: [0.0; 24576], balls: [0.0; 80], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
     let p = Packet { header: [0.0; 32], instances: [0.0; 49152], particles: [0.0; 131072], lane: [0.0; 480] }
     reset(mut s, 1.0)
     for i in 0..240 {
@@ -3035,7 +3101,7 @@ test "house settles stable and sleeps" {
 }
 
 test "level 2 resets, arms, idles stable, roof falls without supports" {
-    let s = State { header: [0.0; 32], bodies: [0.0; 24576], balls: [0.0; 80], particles: [0.0; 196608], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let s = State { header: [0.0; 32], bodies: [0.0; 24576], balls: [0.0; 80], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
     let p = Packet { header: [0.0; 32], instances: [0.0; 49152], particles: [0.0; 131072], lane: [0.0; 480] }
     reset(mut s, 2.0)
     assert s.header[25] == 2.0
@@ -3083,7 +3149,7 @@ test "level 2 resets, arms, idles stable, roof falls without supports" {
 }
 
 test "level 1 roof falls without supports" {
-    let s = State { header: [0.0; 32], bodies: [0.0; 24576], balls: [0.0; 80], particles: [0.0; 196608], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let s = State { header: [0.0; 32], bodies: [0.0; 24576], balls: [0.0; 80], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
     let p = Packet { header: [0.0; 32], instances: [0.0; 49152], particles: [0.0; 131072], lane: [0.0; 480] }
     reset(mut s, 1.0)
     let roof_y0: f32 = 0.0
@@ -3118,4 +3184,42 @@ test "level 1 roof falls without supports" {
     }
     assert roof_y1 / roof_n < roof_y0 / roof_n - 2.0
     assert max_speed < 20.5
+}
+
+test "firing continues past 50 percent and impact smoke stays subtle" {
+    let s = State { header: [0.0; 32], bodies: [0.0; 24576], balls: [0.0; 80], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let p = Packet { header: [0.0; 32], instances: [0.0; 49152], particles: [0.0; 131072], lane: [0.0; 480] }
+    reset(mut s, 1.0)
+    // Mark 60% destroyed: no win lock may engage (0012).
+    let marked: f32 = 0.0
+    for i in 0..MAX_BODIES {
+        let o = i * BODY_STRIDE
+        if s.bodies[o + 16] > 0.0 && marked < s.header[16] * 0.6 {
+            s.bodies[o + 31] = 1.0
+            marked += 1.0
+        }
+    }
+    s.header[17] = marked
+    let shots0 = s.header[4]
+    cb_tick(mut s, mut p, 0.016, 1, 0, 0.0, 13.0, 30.0, 0)
+    assert s.header[4] == shots0 - 1.0
+    assert p.header[14] == 0.0
+    let ball_alive: f32 = 0.0
+    for i in 0..MAX_BALLS {
+        if s.balls[i * BALL_STRIDE + 6] > 0.0 { ball_alive = 1.0 }
+    }
+    assert ball_alive == 1.0
+    // Impact smoke: packet alpha stays faint after the ball lands.
+    let max_alpha: f32 = 0.0
+    for t in 0..140 {
+        cb_tick(mut s, mut p, 0.016, 0, 0, 0.0, 13.0, 30.0, 0)
+        if t > 40 {
+            let np = p.header[12].to_u64()
+            for i in 0..np {
+                let a = p.particles[i * 8 + 7]
+                if a > max_alpha { max_alpha = a }
+            }
+        }
+    }
+    assert max_alpha < 0.5
 }
