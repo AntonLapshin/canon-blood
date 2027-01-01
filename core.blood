@@ -98,6 +98,7 @@ pub const MAT_PAVER: f32 = 18.0
 pub const MAT_MULCH: f32 = 19.0
 pub const MAT_MUNTIN: f32 = 20.0
 pub const MAT_DOOR: f32 = 21.0
+pub const MAT_CONTAINER: f32 = 22.0 // corrugated shipping container (0017)
 
 // ------------------------------------------------------------------
 // ABI structs

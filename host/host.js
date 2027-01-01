@@ -7,328 +7,13 @@ const canvas = document.getElementById('gl');
 const gl = canvas.getContext('webgl2', { antialias: true, powerPreference: 'high-performance' });
 if (!gl) document.body.innerHTML = '<p style="padding:2em">WebGL2 is required.</p>';
 
-// ---------------------------------------------------------------- shaders
-const MESH_VS = `#version 300 es
-layout(location=0) in vec3 aPos;
-layout(location=1) in vec3 aNormal;
-layout(location=2) in vec3 iPos;
-layout(location=3) in vec3 iScale;
-layout(location=4) in vec4 iQuat;
-layout(location=5) in vec4 iColor;
-layout(location=6) in float iMat;
-uniform mat4 uVP;
-uniform mat4 uLightVP;
-uniform float uTime;
-out vec3 vNormal; out vec3 vWorld; out vec4 vColor; out vec3 vLocal;
-out vec3 vLocalM; out vec3 vScale; out vec4 vQuat; out vec3 vLocalNormal;
-out vec2 vClip;
-out float vMat; out vec4 vShadowPos;
-vec3 qrot(vec4 q, vec3 v) { return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
-void main() {
-  vec3 local = aPos * iScale;
-  vec3 world = iPos + qrot(iQuat, local);
-  if (iMat > 6.5 && iMat < 7.5) {
-    // Water: gentle vertex waves (plane grid geometry)
-    world.y += sin(world.x * 0.35 + uTime * 1.4) * 0.09
-             + cos(world.z * 0.42 + uTime * 1.1) * 0.07
-             + sin((world.x + world.z) * 0.16 + uTime * 0.7) * 0.06;
-  }
-  vWorld = world;
-  vLocal = aPos;
-  vLocalM = local;            // position in the piece's own frame, metres
-  vScale = iScale;
-  vQuat = iQuat;
-  vLocalNormal = aNormal;
-  vMat = iMat;
-  vNormal = normalize(qrot(iQuat, aNormal / max(iScale, vec3(0.001))));
-  vColor = iColor;
-  vShadowPos = uLightVP * vec4(world, 1.0);
-  vec4 clip = uVP * vec4(world, 1.0);
-  vClip = clip.xy / max(clip.w, 0.001);
-  gl_Position = clip;
-}`;
-const MESH_FS = `#version 300 es
-precision highp float;
-in vec3 vNormal; in vec3 vWorld; in vec4 vColor; in vec3 vLocal;
-in vec3 vLocalM; in vec3 vScale; in vec4 vQuat; in vec3 vLocalNormal;
-in vec2 vClip;
-in float vMat; in vec4 vShadowPos;
-uniform vec3 uCam; uniform float uTime;
-uniform sampler2D uShadowMap;
-out vec4 outColor;
-float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-float noise(vec2 p) {
-  vec2 i = floor(p), f = fract(p);
-  f = f * f * (3.0 - 2.0 * f);
-  return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x),
-             mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
-}
-float shadowFactor() {
-  vec3 proj = vShadowPos.xyz / vShadowPos.w * 0.5 + 0.5;
-  if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0 || proj.z > 1.0) return 1.0;
-  float bias = 0.0012;
-  float sum = 0.0;
-  vec2 texel = vec2(1.0 / 1536.0);
-  for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) {
-    float depth = texture(uShadowMap, proj.xy + vec2(float(x), float(y)) * texel).r;
-    sum += (proj.z - bias > depth) ? 0.0 : 1.0;
-  }
-  return sum / 9.0;
-}
-vec3 qrot(vec4 q, vec3 v) { return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
-vec3 aces(vec3 x) {
-  return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
-}
-void main() {
-  vec3 base = vColor.rgb;
-  float alpha = vColor.a;
-  float rough = 0.85;
-  float metalness = 0.0;
-  vec3 n = normalize(vNormal);
-  int mat = int(vMat + 0.5);
-  vec3 lp = vLocalM;         // local position in metres
-  if (mat == 1) {            // wood: grain in the piece's own frame
-    float grain = sin((lp.x + lp.z) * 24.0 + noise(lp.xy * 3.0 + lp.z) * 4.0) * 0.5 + 0.5;
-    base *= 0.88 + grain * 0.20;
-    base *= 0.92 + noise(lp.xy * 6.0 + lp.z) * 0.16;
-  } else if (mat == 2) {     // stone: cellular noise + speckle
-    float c = noise(lp.xz * 2.4 + lp.y * 1.7);
-    base *= 0.78 + c * 0.42;
-    base *= 0.94 + hash(floor(lp.xz * 14.0) + floor(lp.yy * 14.0)) * 0.12;
-  } else if (mat == 3) {     // metal
-    rough = 0.32; metalness = 0.85;
-    base *= 0.92 + noise(lp.xy * 9.0 + lp.z) * 0.16;
-  } else if (mat == 4) {     // glass: fresnel sheen
-    rough = 0.08;
-    vec3 view0 = normalize(uCam - vWorld);
-    float fres = pow(1.0 - abs(dot(n, view0)), 2.0);
-    base = mix(base, vec3(1.0), fres * 0.75);
-    alpha = clamp(alpha + fres * 0.55, 0.0, 0.92);
-  } else if (mat == 5) {     // grass: layered speckle
-    float g = noise(vWorld.xz * 5.0) * 0.6 + noise(vWorld.xz * 17.0) * 0.4;
-    base *= 0.72 + g * 0.55;
-    base = mix(base, base * vec3(1.15, 1.05, 0.55), smoothstep(0.65, 0.95, noise(vWorld.xz * 1.3)));
-  } else if (mat == 6) {     // rock strata
-    float strata = sin(vWorld.y * 3.2 + noise(vWorld.xz * 1.8) * 3.0) * 0.5 + 0.5;
-    base *= 0.74 + strata * 0.34 + noise(vWorld.xz * 4.0) * 0.18;
-  } else if (mat == 7) {     // water: moving normal perturbation
-    rough = 0.12;
-    float w1 = sin(vWorld.x * 0.9 + uTime * 1.6) + sin(vWorld.z * 1.15 - uTime * 1.25);
-    float w2 = cos(vWorld.x * 0.55 - uTime * 0.9) + cos(vWorld.z * 0.75 + uTime * 1.05);
-    n = normalize(vec3(w1 * 0.055, 1.0, w2 * 0.055));
-    float sparkle = smoothstep(0.92, 1.0, noise(vWorld.xz * 3.2 + uTime * 0.7));
-    base += sparkle * 0.35;
-    vec3 wview = normalize(uCam - vWorld);
-    float wfres = pow(1.0 - max(dot(n, wview), 0.0), 3.0);
-    base = mix(base, vec3(0.55, 0.72, 0.88), wfres * 0.65);
-  } else if (mat == 8) {     // leaves
-    float l = noise(vWorld.xz * 7.0 + vWorld.y * 5.0);
-    base *= 0.70 + l * 0.60;
-  } else if (mat == 9) {     // TNT barrel: bands + warning stripe
-    rough = 0.55;
-    float band = smoothstep(0.06, 0.02, abs(abs(vLocal.y) - 0.32));
-    float stripe = smoothstep(0.05, 0.02, abs(vLocal.y));
-    base = mix(base, vec3(0.16, 0.15, 0.16), band * 0.85);
-    base = mix(base, vec3(0.98, 0.80, 0.25), stripe * 0.9);
-    base *= 0.9 + noise(lp.xy * 8.0 + lp.z) * 0.2;
-  } else if (mat == 10) {    // gold
-    rough = 0.22; metalness = 0.9;
-  } else if (mat == 11) {    // stucco block: mortar edges + speckle, local frame
-    vec3 edgeDist = (vec3(0.5) - abs(vLocal)) * vScale;
-    float seam = smoothstep(0.045, 0.0, min(edgeDist.x, min(edgeDist.y, edgeDist.z)));
-    base *= 1.0 - seam * 0.20;
-    base *= 0.94 + noise(lp.xy * 22.0 + lp.z * 17.0) * 0.11;
-  } else if (mat == 12) {    // concrete roof tile: barrel ridges, local frame
-    float ridge = sin(lp.z * 18.0) * 0.5 + 0.5;
-    base *= 0.88 + ridge * 0.20;
-    base *= 0.92 + noise(lp.xz * 9.0) * 0.16;
-    rough = 0.7;
-  } else if (mat == 13) {    // concrete slab/driveway: joints + stains
-    float joint = smoothstep(0.04, 0.0, abs(fract(vWorld.x / 2.4) - 0.5) * 2.4 - 1.14);
-    float joint2 = smoothstep(0.04, 0.0, abs(fract(vWorld.z / 2.4) - 0.5) * 2.4 - 1.14);
-    base *= 1.0 - max(joint, joint2) * 0.22;
-    base *= 0.90 + noise(vWorld.xz * 3.0) * 0.18;
-  } else if (mat == 14) {    // fabric
-    base *= 0.92 + noise(lp.xy * 30.0 + lp.z * 24.0) * 0.14;
-    rough = 0.95;
-  } else if (mat == 15) {    // palm fronds
-    float rib = sin((lp.x + lp.y) * 18.0) * 0.5 + 0.5;
-    base *= 0.78 + rib * 0.4;
-  } else if (mat == 16) {    // garage door raised panel, local frame
-    vec3 edgeDist = (vec3(0.5) - abs(vLocal)) * vScale;
-    float inset = smoothstep(0.02, 0.09, min(edgeDist.y, edgeDist.z));
-    base *= 0.82 + inset * 0.26;
-    base *= 0.95 + noise(lp.zy * 18.0) * 0.09;
-    rough = 0.6;
-  } else if (mat == 17) {    // louvered shutter slats, local frame
-    float slat = sin(lp.y * 85.0) * 0.5 + 0.5;
-    base *= 0.62 + slat * 0.55;
-    rough = 0.75;
-  } else if (mat == 18) {    // paver driveway: running bond, world frame
-    vec2 pp = vWorld.xz;
-    float row = floor(pp.y / 0.42);
-    pp.x += mod(row, 2.0) * 0.42;
-    vec2 cell = vec2(fract(pp.x / 0.84), fract(pp.y / 0.42));
-    float joint = smoothstep(0.06, 0.0, min(min(cell.x, 1.0 - cell.x) * 0.84, min(cell.y, 1.0 - cell.y) * 0.42));
-    float tone = hash(vec2(floor(pp.x / 0.84), row));
-    base *= (0.82 + tone * 0.30) * (1.0 - joint * 0.38);
-    base *= 0.94 + noise(vWorld.xz * 24.0) * 0.10;
-    rough = 0.9;
-  } else if (mat == 19) {    // mulch bed
-    base *= 0.72 + noise(vWorld.xz * 16.0) * 0.55;
-    base *= 0.9 + hash(floor(vWorld.xz * 30.0)) * 0.2;
-    rough = 1.0;
-  } else if (mat == 20) {    // muntin-grid window glass, local frame
-    rough = 0.08;
-    vec3 view0 = normalize(uCam - vWorld);
-    float fres = pow(1.0 - abs(dot(n, view0)), 2.0);
-    base = mix(base, vec3(0.85, 0.92, 0.98), fres * 0.65);
-    vec2 g = abs(fract(vec2(lp.z, lp.y) / 0.42) - 0.5);
-    float muntin = smoothstep(0.46, 0.5, max(g.x, g.y));
-    float frame = smoothstep(0.035, 0.0, min((0.5 - abs(vLocal.y)) * vScale.y, (0.5 - abs(vLocal.z)) * vScale.z));
-    base = mix(base, vec3(0.95), max(muntin, frame) * 0.92);
-    alpha = clamp(alpha + fres * 0.4 + max(muntin, frame) * 0.5, 0.0, 0.97);
-  } else if (mat == 21) {    // painted entry door: panel grooves
-    vec3 edgeDist = (vec3(0.5) - abs(vLocal)) * vScale;
-    float groove = smoothstep(0.03, 0.0, abs(edgeDist.z - 0.14));
-    base *= 1.0 - groove * 0.22;
-    base *= 0.96 + noise(lp.zy * 14.0) * 0.07;
-    rough = 0.5;
-  }
-  // Rounded-edge look for box pieces: bend the normal toward the edge
-  // and darken the arris, so pieces catch a highlight like bevelled
-  // geometry instead of razor-sharp CG boxes. Cheap, no geometry change.
-  if (mat == 1 || mat == 3 || mat == 11 || mat == 12 || mat == 14 || mat == 0 || mat == 16 || mat == 17 || mat == 21) {
-    vec3 a = abs(vLocal) * 2.0;
-    float hi = max(a.x, max(a.y, a.z));
-    float lo = min(a.x, min(a.y, a.z));
-    float mid = a.x + a.y + a.z - hi - lo;
-    float edge = smoothstep(0.84, 1.0, mid) * step(max(vScale.x, max(vScale.y, vScale.z)), 4.0);
-    if (edge > 0.001) {
-      vec3 localN = normalize(vLocalNormal + sign(vLocal) * edge * 0.45 * (1.0 - abs(vLocalNormal)));
-      n = normalize(qrot(vQuat, localN / max(vScale, vec3(0.001))));
-      base *= 1.0 - edge * 0.10;
-    }
-  }
-  vec3 sun = normalize(vec3(-0.45, 0.85, 0.35));
-  float diff = max(dot(n, sun), 0.0);
-  vec3 view = normalize(uCam - vWorld);
-  vec3 hv = normalize(sun + view);
-  float specPow = mix(90.0, 10.0, rough);
-  float spec = pow(max(dot(n, hv), 0.0), specPow) * mix(0.06, 0.85, 1.0 - rough);
-  vec3 specCol = mix(vec3(1.0), base, metalness);
-  // Hemisphere light: cool sky from above, warm ground bounce below.
-  // (Per-piece colour variation is baked in Blood by body index now.)
-  vec3 hemiCol = mix(vec3(0.40, 0.33, 0.23), vec3(0.46, 0.59, 0.80), n.y * 0.5 + 0.5);
-  float shadow = (mat == 7) ? 1.0 : shadowFactor();
-  vec3 col = base * (hemiCol * 0.92 + vec3(1.06, 0.96, 0.82) * diff * 1.05 * shadow)
-           + specCol * spec * shadow;
-  // fake ambient occlusion near the ground / slab
-  col *= 0.82 + 0.18 * smoothstep(0.0, 1.6, vWorld.y);
-  // Warm bounce from below (sand/grass) + cool sky ambient
-  col += base * vec3(0.10, 0.08, 0.04) * clamp(-n.y, 0.0, 1.0);
-  float dist = length(uCam - vWorld);
-  float fog = smoothstep(60.0, 190.0, dist);
-  col = mix(col, vec3(0.62, 0.76, 0.90), fog * 0.8);
-  col = aces(col * 1.12);
-  // Warm grade + slight saturation + vignette (in-shader, no post pass)
-  col *= vec3(1.03, 1.0, 0.96);
-  col = mix(vec3(dot(col, vec3(0.3333))), col, 1.06);
-  col *= 1.0 - 0.20 * smoothstep(0.55, 1.30, length(vClip * vec2(0.85, 1.0)));
-  outColor = vec4(col, alpha);
-}`;
-const DEPTH_VS = `#version 300 es
-layout(location=0) in vec3 aPos;
-layout(location=2) in vec3 iPos;
-layout(location=3) in vec3 iScale;
-layout(location=4) in vec4 iQuat;
-layout(location=6) in float iMat;
-uniform mat4 uLightVP;
-out float vMat;
-vec3 qrot(vec4 q, vec3 v) { return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
-void main() {
-  vMat = iMat;
-  vec3 world = iPos + qrot(iQuat, aPos * iScale);
-  gl_Position = uLightVP * vec4(world, 1.0);
-}`;
-const DEPTH_FS = `#version 300 es
-precision highp float; in float vMat; out vec4 outColor;
-void main() {
-  int mat = int(vMat + 0.5);
-  if (mat == 4 || mat == 7 || mat == 20) discard;   // glass + water cast no shadow
-  outColor = vec4(gl_FragCoord.z, 0.0, 0.0, 1.0);
-}`;
-const SKY_VS = `#version 300 es
-layout(location=0) in vec2 aPos; out vec2 vUv;
-void main() { vUv = aPos * 0.5 + 0.5; gl_Position = vec4(aPos, 0.999, 1.0); }`;
-const SKY_FS = `#version 300 es
-precision highp float; in vec2 vUv; out vec4 outColor;
-uniform float uTime; uniform float uChapter;
-void main() {
-  // Chapter skies (0016): Florida blue, desert warm haze, port gray.
-  vec3 top = uChapter < 0.5 ? vec3(0.30, 0.55, 0.85)
-           : uChapter < 1.5 ? vec3(0.42, 0.62, 0.88) : vec3(0.38, 0.48, 0.60);
-  vec3 mid = uChapter < 0.5 ? vec3(0.62, 0.78, 0.92)
-           : uChapter < 1.5 ? vec3(0.82, 0.78, 0.70) : vec3(0.62, 0.68, 0.74);
-  vec3 low = uChapter < 0.5 ? vec3(0.98, 0.88, 0.72)
-           : uChapter < 1.5 ? vec3(1.02, 0.82, 0.58) : vec3(0.84, 0.80, 0.72);
-  vec3 col = vUv.y > 0.55 ? mix(mid, top, smoothstep(0.55, 1.0, vUv.y))
-                           : mix(low, mid, smoothstep(0.18, 0.55, vUv.y));
-  // soft drifting cloud bands
-  float cl = sin(vUv.x * 9.0 + uTime * 0.02 + sin(vUv.y * 14.0) * 1.6)
-           * sin(vUv.y * 22.0 - uTime * 0.013);
-  col += vec3(0.10) * smoothstep(0.35, 0.95, cl) * smoothstep(0.35, 0.75, vUv.y);
-  vec2 sunPos = vec2(0.72, 0.78);
-  float d = length((vUv - sunPos) * vec2(1.6, 1.0));
-  col += vec3(1.0, 0.85, 0.55) * (smoothstep(0.16, 0.0, d) * 0.55 + smoothstep(0.045, 0.0, d) * 0.9);
-  col *= vec3(1.03, 1.0, 0.96);
-  col *= 1.0 - 0.20 * smoothstep(0.55, 1.30, length((vUv * 2.0 - 1.0) * vec2(0.85, 1.0)));
-  outColor = vec4(col, 1.0);
-}`;
-const POINTS_VS = `#version 300 es
-layout(location=0) in vec3 aPos;
-layout(location=1) in float aSize;
-layout(location=2) in vec4 aColor;
-uniform mat4 uVP; uniform float uPixelRatio;
-out vec4 vColor;
-void main() {
-  vec4 clip = uVP * vec4(aPos, 1.0);
-  gl_Position = clip;
-  gl_PointSize = clamp(aSize * uPixelRatio * 320.0 / max(clip.w, 0.1), 1.0, 220.0);
-  vColor = aColor;
-}`;
-const POINTS_FS = `#version 300 es
-precision highp float; in vec4 vColor; out vec4 outColor;
-void main() {
-  vec2 d = gl_PointCoord - 0.5;
-  float a = smoothstep(0.5, 0.08, length(d)) * vColor.a;
-  if (a < 0.004) discard;
-  outColor = vec4(vColor.rgb, a);
-}`;
-const LANE_VS = `#version 300 es
-layout(location=0) in vec3 aPos;
-layout(location=1) in float aIndex;
-uniform mat4 uVP; uniform float uPixelRatio; uniform float uCount;
-uniform float uTier;
-out float vFade;
-void main() {
-  vec4 clip = uVP * vec4(aPos, 1.0);
-  gl_Position = clip;
-  float f = aIndex / max(uCount, 1.0);
-  vFade = 1.0 - f * 0.65;
-  // Tier 1 (0016): small faint dots — a rough hint, not a solution.
-  float size = uTier < 1.5 ? (16.0 - f * 8.0) : (30.0 - f * 16.0);
-  gl_PointSize = clamp(size * uPixelRatio * 16.0 / max(clip.w, 0.1), 2.0, 48.0);
-}`;
-const LANE_FS = `#version 300 es
-precision highp float; in float vFade; out vec4 outColor;
-uniform float uTier;
-void main() {
-  vec2 d = gl_PointCoord - 0.5;
-  float a = smoothstep(0.5, 0.12, length(d)) * (uTier < 1.5 ? 0.30 : 0.75) * vFade;
-  if (a < 0.004) discard;
-  outColor = vec4(mix(vec3(1.0, 0.45, 0.1), vec3(1.0, 0.78, 0.3), vFade), a);
-}`;
+import { MESH_VS, MESH_FS, DEPTH_VS, DEPTH_FS, SKY_VS, SKY_FS,
+         POINTS_VS, POINTS_FS, LANE_VS, LANE_FS } from './shaders.js';
+import { makeMeshes } from './geometry.js';
+import { audioTick, ensureAudio, toggleMute } from './audio.js';
+import * as C from './career.js';
+window.addEventListener('pointerdown', ensureAudio);
+window.addEventListener('keydown', ensureAudio);
 
 function program(vs, fs) {
   const compile = (type, src) => {
@@ -349,110 +34,22 @@ const skyProg = program(SKY_VS, SKY_FS);
 const pointsProg = program(POINTS_VS, POINTS_FS);
 const laneProg = program(LANE_VS, LANE_FS);
 const depthProg = program(DEPTH_VS, DEPTH_FS);
+// Uniform locations are queried once and cached (0017): the render
+// loop previously re-queried ~15 locations every frame.
+const uniformCache = new Map();
+function U(prog, name) {
+  const key = prog.__uid + ':' + name;
+  let loc = uniformCache.get(key);
+  if (loc === undefined) { loc = gl.getUniformLocation(prog, name); uniformCache.set(key, loc); }
+  return loc;
+}
+[meshProg, skyProg, pointsProg, laneProg, depthProg].forEach((p, i) => { p.__uid = i; });
 
-// ---------------------------------------------------------------- geometry
-function boxGeometry() {
-  const faces = [
-    [[0, 0, 1], [-.5, -.5, .5], [.5, -.5, .5], [.5, .5, .5], [-.5, .5, .5]],
-    [[0, 0, -1], [.5, -.5, -.5], [-.5, -.5, -.5], [-.5, .5, -.5], [.5, .5, -.5]],
-    [[1, 0, 0], [.5, -.5, .5], [.5, -.5, -.5], [.5, .5, -.5], [.5, .5, .5]],
-    [[-1, 0, 0], [-.5, -.5, -.5], [-.5, -.5, .5], [-.5, .5, .5], [-.5, .5, -.5]],
-    [[0, 1, 0], [-.5, .5, .5], [.5, .5, .5], [.5, .5, -.5], [-.5, .5, -.5]],
-    [[0, -1, 0], [-.5, -.5, -.5], [.5, -.5, -.5], [.5, -.5, .5], [-.5, -.5, .5]],
-  ];
-  const pos = [], nor = [], idx = [];
-  faces.forEach(([n, a, b, c, d], f) => {
-    pos.push(...a, ...b, ...c, ...d);
-    for (let i = 0; i < 4; i++) nor.push(...n);
-    const o = f * 4; idx.push(o, o + 1, o + 2, o, o + 2, o + 3);
-  });
-  return { pos, nor, idx };
-}
-function sphereGeometry(seg = 20, rings = 14) {
-  const pos = [], nor = [], idx = [];
-  for (let r = 0; r <= rings; r++) {
-    const phi = (r / rings) * Math.PI;
-    for (let s = 0; s <= seg; s++) {
-      const th = (s / seg) * Math.PI * 2;
-      const x = Math.sin(phi) * Math.cos(th) * 0.5, y = Math.cos(phi) * 0.5, z = Math.sin(phi) * Math.sin(th) * 0.5;
-      pos.push(x, y, z); nor.push(x * 2, y * 2, z * 2);
-    }
-  }
-  for (let r = 0; r < rings; r++) for (let s = 0; s < seg; s++) {
-    const a = r * (seg + 1) + s, b = a + seg + 1;
-    idx.push(a, b, a + 1, b, b + 1, a + 1);
-  }
-  return { pos, nor, idx };
-}
-function cylinderGeometry(seg = 22, cone = false) {
-  const pos = [], nor = [], idx = [];
-  const topR = cone ? 0.0 : 0.5;
-  for (let s = 0; s <= seg; s++) {
-    const th = (s / seg) * Math.PI * 2, c = Math.cos(th), sn = Math.sin(th);
-    pos.push(c * 0.5, -0.5, sn * 0.5); nor.push(c, cone ? 0.45 : 0, sn);
-    pos.push(c * topR, 0.5, sn * topR); nor.push(c, cone ? 0.45 : 0, sn);
-  }
-  for (let s = 0; s < seg; s++) { const a = s * 2; idx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3); }
-  // caps
-  const capStart = pos.length / 3;
-  pos.push(0, 0.5, 0); nor.push(0, 1, 0);
-  pos.push(0, -0.5, 0); nor.push(0, -1, 0);
-  for (let s = 0; s < seg; s++) {
-    const th = (s / seg) * Math.PI * 2, th2 = ((s + 1) / seg) * Math.PI * 2;
-    if (!cone) {
-      let o = pos.length / 3;
-      pos.push(Math.cos(th) * .5, .5, Math.sin(th) * .5, Math.cos(th2) * .5, .5, Math.sin(th2) * .5);
-      nor.push(0, 1, 0, 0, 1, 0); idx.push(capStart, o + 1, o);
-    }
-    let o = pos.length / 3;
-    pos.push(Math.cos(th) * .5, -.5, Math.sin(th) * .5, Math.cos(th2) * .5, -.5, Math.sin(th2) * .5);
-    nor.push(0, -1, 0, 0, -1, 0); idx.push(capStart + 1, o, o + 1);
-  }
-  return { pos, nor, idx };
-}
-function makeMesh(geo) {
-  const vao = gl.createVertexArray();
-  gl.bindVertexArray(vao);
-  const pb = gl.createBuffer();
-  gl.bindBuffer(gl.ARRAY_BUFFER, pb);
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(geo.pos), gl.STATIC_DRAW);
-  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
-  const nb = gl.createBuffer();
-  gl.bindBuffer(gl.ARRAY_BUFFER, nb);
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(geo.nor), gl.STATIC_DRAW);
-  gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
-  const ib = gl.createBuffer();
-  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib);
-  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(geo.idx), gl.STATIC_DRAW);
-  return { vao, count: geo.idx.length };
-}
-function planeGeometry(seg = 72) {
-  const pos = [], nor = [], idx = [];
-  for (let r = 0; r <= seg; r++) for (let c = 0; c <= seg; c++) {
-    pos.push(c / seg - 0.5, 0, r / seg - 0.5); nor.push(0, 1, 0);
-  }
-  for (let r = 0; r < seg; r++) for (let c = 0; c < seg; c++) {
-    const a = r * (seg + 1) + c, b = a + seg + 1;
-    idx.push(a, b, a + 1, b, b + 1, a + 1);
-  }
-  return { pos, nor, idx };
-}
-function ringGeometry(seg = 56) {
-  const pos = [], nor = [], idx = [];
-  for (let i = 0; i <= seg; i++) {
-    const th = (i / seg) * Math.PI * 2, c = Math.cos(th), sn = Math.sin(th);
-    pos.push(c * 0.42, 0, sn * 0.42); nor.push(0, 1, 0);
-    pos.push(c * 0.5, 0, sn * 0.5); nor.push(0, 1, 0);
-  }
-  for (let i = 0; i < seg; i++) { const a = i * 2; idx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3); }
-  return { pos, nor, idx };
-}
-const meshes = [makeMesh(boxGeometry()), makeMesh(sphereGeometry()),
-                makeMesh(cylinderGeometry(22, false)), makeMesh(cylinderGeometry(18, true)),
-                makeMesh(planeGeometry()), makeMesh(ringGeometry())];
+
+const meshes = makeMeshes(gl);
 
 // Shadow map (single directional light, PCF in the mesh shader)
-const SHADOW_SIZE = 1536;
+const SHADOW_SIZE = 2048;
 const shadowTex = gl.createTexture();
 gl.bindTexture(gl.TEXTURE_2D, shadowTex);
 gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, SHADOW_SIZE, SHADOW_SIZE, 0,
@@ -517,91 +114,6 @@ function multiply(a, b) {
   return o;
 }
 
-// ---------------------------------------------------------------- audio
-// Synthesized WebAudio, no assets: layered noise cracks/thuds driven by
-// packet deltas (shots fired, destroyed-count jumps, shake jumps, win).
-// Inits on first user gesture (autoplay policy); M toggles mute.
-const audio = { ctx: null, master: null, noise: null, voices: 0, muted: false,
-                lastImpact: 0, prev: null };
-function ensureAudio() {
-  if (audio.ctx) { if (audio.ctx.state === 'suspended') audio.ctx.resume(); return; }
-  try {
-    const ctx = new (window.AudioContext || window.webkitAudioContext)();
-    const comp = ctx.createDynamicsCompressor();
-    comp.threshold.value = -18; comp.ratio.value = 8;
-    comp.connect(ctx.destination);
-    audio.master = ctx.createGain();
-    audio.master.gain.value = audio.muted ? 0 : 0.9;
-    audio.master.connect(comp);
-    const len = ctx.sampleRate;
-    audio.noise = ctx.createBuffer(1, len, ctx.sampleRate);
-    const data = audio.noise.getChannelData(0);
-    for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
-    audio.ctx = ctx;
-  } catch (err) { /* audio is optional */ }
-}
-function noiseBurst(dur, freq, q, gain, type = 'bandpass', sweepTo = 0) {
-  if (!audio.ctx || audio.voices >= 14) return;
-  const ctx = audio.ctx, t = ctx.currentTime;
-  const src = ctx.createBufferSource();
-  src.buffer = audio.noise;
-  src.playbackRate.value = 0.8 + Math.random() * 0.5;
-  const filter = ctx.createBiquadFilter();
-  filter.type = type; filter.frequency.value = freq; filter.Q.value = q;
-  if (sweepTo > 0) filter.frequency.exponentialRampToValueAtTime(sweepTo, t + dur);
-  const g = ctx.createGain();
-  g.gain.setValueAtTime(gain, t);
-  g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-  src.connect(filter).connect(g).connect(audio.master);
-  audio.voices++;
-  src.onended = () => { audio.voices--; };
-  src.start(t, Math.random() * 0.5, dur + 0.05);
-}
-function thump(intensity) {
-  if (!audio.ctx || audio.voices >= 14) return;
-  const ctx = audio.ctx, t = ctx.currentTime;
-  const osc = ctx.createOscillator();
-  osc.type = 'sine';
-  osc.frequency.setValueAtTime(95, t);
-  osc.frequency.exponentialRampToValueAtTime(38, t + 0.28);
-  const g = ctx.createGain();
-  g.gain.setValueAtTime(Math.min(0.9, intensity), t);
-  g.gain.exponentialRampToValueAtTime(0.001, t + 0.32);
-  osc.connect(g).connect(audio.master);
-  audio.voices++;
-  osc.onended = () => { audio.voices--; };
-  osc.start(t); osc.stop(t + 0.35);
-  noiseBurst(0.22, 240, 0.7, Math.min(0.5, intensity * 0.6), 'lowpass', 70);
-}
-function fireSound() {
-  noiseBurst(0.5, 900, 0.6, 0.85, 'lowpass', 90);
-  thump(0.85);
-}
-function breakSound(count) {
-  const now = performance.now();
-  if (now - audio.lastImpact < 50) return;   // throttle crackle
-  audio.lastImpact = now;
-  const gain = Math.min(0.55, 0.16 + Math.log2(count + 1) * 0.11);
-  noiseBurst(0.16 + Math.min(0.25, count * 0.012), 650 + Math.random() * 1100, 1.1, gain);
-  if (count >= 4) thump(Math.min(0.65, 0.25 + count * 0.03));
-}
-function audioTick(header) {
-  // header[27] = shots-fired counter (0014: shots header no longer
-  // decrements, rapid fire is unlimited).
-  const cur = { shots: header[27], destroyed: header[24], shake: header[16] };
-  const prev = audio.prev;
-  audio.prev = cur;
-  if (!prev || !audio.ctx) return;
-  if (cur.destroyed < prev.destroyed || cur.shots < prev.shots) return;  // restart
-  if (cur.shots > prev.shots) fireSound();
-  const broke = cur.destroyed - prev.destroyed;
-  if (broke > 0) breakSound(broke);
-  const shakeJump = cur.shake - prev.shake;
-  if (shakeJump > 0.30) { thump(0.95); noiseBurst(0.7, 500, 0.5, 0.8, 'lowpass', 60); }
-  else if (shakeJump > 0.13) thump(0.5);
-}
-window.addEventListener('pointerdown', ensureAudio);
-window.addEventListener('keydown', ensureAudio);
 
 // Instance regions must match emit_instance in main.blood:
 // box 1536, sphere 512, cylinder 512, cone 256, plane 128, ring 128.
@@ -651,8 +163,7 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyQ') selectBall(selectedBall === 2 ? 0 : 2);
   if (e.code === 'Escape') renderHome();
   if (e.code === 'KeyM') {
-    audio.muted = !audio.muted;
-    if (audio.master) audio.master.gain.value = audio.muted ? 0 : 0.9;
+    toggleMute();
   }
   if (e.code === 'ArrowLeft') aim.az = Math.max(-30, aim.az - 1);
   if (e.code === 'ArrowRight') aim.az = Math.min(30, aim.az + 1);
@@ -664,7 +175,6 @@ syncSliders();
 
 // ---------------------------------------------------------------- career (0015)
 // Host owns career/UI/economy; Blood owns structures/physics/balls.
-import * as C from './career.js';
 let career = C.loadCareer(localStorage);
 let mode = 'campaign';            // 'campaign' | 'bonus'
 let currentId = 1;                // Blood structure id in play
@@ -909,8 +419,8 @@ async function start() {
 
     gl.disable(gl.DEPTH_TEST); gl.depthMask(false);
     gl.useProgram(skyProg);
-    gl.uniform1f(gl.getUniformLocation(skyProg, 'uTime'), header[7]);
-    gl.uniform1f(gl.getUniformLocation(skyProg, 'uChapter'),
+    gl.uniform1f(U(skyProg, 'uTime'), header[7]);
+    gl.uniform1f(U(skyProg, 'uChapter'),
       currentId >= 104 ? (currentId === 104 ? 1 : 2)
       : currentId > 100 ? 0 : Math.floor((currentId - 1) / 12));
     gl.bindBuffer(gl.ARRAY_BUFFER, skyBuffer);
@@ -927,7 +437,7 @@ async function start() {
     gl.disable(gl.BLEND);
     gl.clear(gl.DEPTH_BUFFER_BIT);
     gl.useProgram(depthProg);
-    gl.uniformMatrix4fv(gl.getUniformLocation(depthProg, 'uLightVP'), false, lightVP);
+    gl.uniformMatrix4fv(U(depthProg, 'uLightVP'), false, lightVP);
     for (let kind = 0; kind < 4; kind++) {
       if (counts[kind] <= 0) continue;
       gl.bindVertexArray(meshes[kind].vao);
@@ -946,13 +456,13 @@ async function start() {
     gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
     gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.useProgram(meshProg);
-    gl.uniformMatrix4fv(gl.getUniformLocation(meshProg, 'uVP'), false, vp);
-    gl.uniformMatrix4fv(gl.getUniformLocation(meshProg, 'uLightVP'), false, lightVP);
-    gl.uniform3fv(gl.getUniformLocation(meshProg, 'uCam'), cam);
-    gl.uniform1f(gl.getUniformLocation(meshProg, 'uTime'), header[7]);
+    gl.uniformMatrix4fv(U(meshProg, 'uVP'), false, vp);
+    gl.uniformMatrix4fv(U(meshProg, 'uLightVP'), false, lightVP);
+    gl.uniform3fv(U(meshProg, 'uCam'), cam);
+    gl.uniform1f(U(meshProg, 'uTime'), header[7]);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, shadowTex);
-    gl.uniform1i(gl.getUniformLocation(meshProg, 'uShadowMap'), 0);
+    gl.uniform1i(U(meshProg, 'uShadowMap'), 0);
     for (let kind = 0; kind < 6; kind++) {
       if (counts[kind] <= 0) continue;
       gl.bindVertexArray(meshes[kind].vao);
@@ -975,8 +485,8 @@ async function start() {
     if (pcount > 0) {
       gl.depthMask(false);
       gl.useProgram(pointsProg);
-      gl.uniformMatrix4fv(gl.getUniformLocation(pointsProg, 'uVP'), false, vp);
-      gl.uniform1f(gl.getUniformLocation(pointsProg, 'uPixelRatio'), pixelRatio);
+      gl.uniformMatrix4fv(U(pointsProg, 'uVP'), false, vp);
+      gl.uniform1f(U(pointsProg, 'uPixelRatio'), pixelRatio);
       gl.bindBuffer(gl.ARRAY_BUFFER, particleBuffer);
       gl.bufferSubData(gl.ARRAY_BUFFER, 0, particles.subarray(0, pcount * 8));
       gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 32, 0); gl.vertexAttribDivisor(0, 0);
@@ -991,10 +501,10 @@ async function start() {
       gl.depthMask(false);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
       gl.useProgram(laneProg);
-      gl.uniformMatrix4fv(gl.getUniformLocation(laneProg, 'uVP'), false, vp);
-      gl.uniform1f(gl.getUniformLocation(laneProg, 'uPixelRatio'), pixelRatio);
-      gl.uniform1f(gl.getUniformLocation(laneProg, 'uCount'), laneCount);
-      gl.uniform1f(gl.getUniformLocation(laneProg, 'uTier'), career.upgrades.aim);
+      gl.uniformMatrix4fv(U(laneProg, 'uVP'), false, vp);
+      gl.uniform1f(U(laneProg, 'uPixelRatio'), pixelRatio);
+      gl.uniform1f(U(laneProg, 'uCount'), laneCount);
+      gl.uniform1f(U(laneProg, 'uTier'), career.upgrades.aim);
       gl.bindBuffer(gl.ARRAY_BUFFER, laneBuffer);
       gl.bufferSubData(gl.ARRAY_BUFFER, 0, lane.subarray(0, laneCount * 3));
       gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0); gl.vertexAttribDivisor(0, 0);

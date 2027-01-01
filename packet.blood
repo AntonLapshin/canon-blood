@@ -382,9 +382,25 @@ fn build_packet(mut s: State, mut p: Packet) {
         emit_instance(mut p, mut counts, MESH_CYLINDER, CANNON_X - 0.5 + side_x * 0.95 * sgn, 0.85, side_z * 0.95 * sgn, 1.7, 0.24, 1.7, sinf(1.5708 / 2.0) * cosf(az), 0.0, sinf(1.5708 / 2.0) * sinf(az), cosf(1.5708 / 2.0), 0.40, 0.28, 0.17, 1.0, MAT_WOOD)
     }
     // Barrel reinforcing rings + breech knob
-    for ring_i in 0..3 {
-        let along = -0.9 + ring_i.to_f32() * 1.15
+    for ring_i in 0..5 {
+        let along = -1.15 + ring_i.to_f32() * 0.68
         emit_instance(mut p, mut counts, MESH_CYLINDER, bx + dir[0] * along, by + dir[1] * along, bz + dir[2] * along, 0.74, 0.22, 0.74, qb[0], qb[1], qb[2], qb[3], 0.42, 0.34, 0.20, 1.0, MAT_GOLD)
+    }
+    // Muzzle flare, breech block, trunnions (0017 detail instances;
+    // scenery only, no physics bodies consumed).
+    emit_instance(mut p, mut counts, MESH_CYLINDER, bx + dir[0] * 1.62, by + dir[1] * 1.62, bz + dir[2] * 1.62, 0.78, 0.42, 0.78, qb[0], qb[1], qb[2], qb[3], 0.20, 0.21, 0.25, 1.0, MAT_METAL)
+    emit_instance(mut p, mut counts, MESH_BOX, CANNON_X - dir[0] * (0.55 + recoil), PIVOT_Y - dir[1] * 0.55, -dir[2] * (0.55 + recoil), 0.85, 0.85, 0.85, 0.0, sinf(-az / 2.0), 0.0, cosf(-az / 2.0), 0.26, 0.22, 0.19, 1.0, MAT_METAL)
+    for side in 0..2 {
+        let sgn = if side == 0 { -1.0 } else { 1.0 }
+        emit_instance(mut p, mut counts, MESH_CYLINDER, CANNON_X + side_x * 0.82 * sgn, PIVOT_Y, side_z * 0.82 * sgn, 0.34, 0.30, 0.34, sinf(1.5708 / 2.0) * cosf(az), 0.0, sinf(1.5708 / 2.0) * sinf(az), cosf(1.5708 / 2.0), 0.42, 0.34, 0.20, 1.0, MAT_GOLD)
+        // Wheel hub + spokes (thin boxes in the wheel plane)
+        let wx = CANNON_X - 0.5 + side_x * 1.10 * sgn
+        let wz = side_z * 1.10 * sgn
+        emit_instance(mut p, mut counts, MESH_CYLINDER, wx, 0.85, wz, 0.42, 0.30, 0.42, sinf(1.5708 / 2.0) * cosf(az), 0.0, sinf(1.5708 / 2.0) * sinf(az), cosf(1.5708 / 2.0), 0.30, 0.21, 0.13, 1.0, MAT_WOOD)
+        for spoke in 0..4 {
+            let sa = spoke.to_f32() * 0.7854
+            emit_instance(mut p, mut counts, MESH_BOX, wx, 0.85, wz, 1.55, 0.13, 0.10, sinf(sa / 2.0) * cosf(az), sinf(-az / 2.0) * cosf(sa / 2.0), sinf(sa / 2.0) * sinf(az), cosf(sa / 2.0) * cosf(az / 2.0), 0.46, 0.32, 0.19, 1.0, MAT_WOOD)
+        }
     }
     // Terrace lamps are destructible bodies now (0013).
     // Muzzle flash glow
@@ -409,6 +425,7 @@ fn build_packet(mut s: State, mut p: Packet) {
             emit_instance(mut p, mut counts, MESH_CYLINDER, x, h * 0.22, z, 0.32, h * 0.45, 0.32, 0.0, 0.0, 0.0, 1.0, 0.40, 0.28, 0.18, 1.0, MAT_WOOD)
             emit_instance(mut p, mut counts, MESH_CONE, x, h * 0.45 + h * 0.30, z, 2.3, h * 0.62, 2.3, 0.0, 0.0, 0.0, 1.0, 0.16, 0.42, 0.22, 1.0, MAT_LEAF)
             emit_instance(mut p, mut counts, MESH_CONE, x, h * 0.45 + h * 0.58, z, 1.6, h * 0.5, 1.6, 0.0, 0.0, 0.0, 1.0, 0.20, 0.50, 0.26, 1.0, MAT_LEAF)
+            emit_instance(mut p, mut counts, MESH_CONE, x, h * 0.45 + h * 0.82, z, 1.0, h * 0.38, 1.0, 0.0, 0.0, 0.0, 1.0, 0.24, 0.54, 0.28, 1.0, MAT_LEAF)
         }
     }
     // (0012: gray rock ellipsoids in the water removed — they read
@@ -422,6 +439,7 @@ fn build_packet(mut s: State, mut p: Packet) {
         let cloud_b = if ch < 0.5 { 0.98 } else if ch < 1.5 { 0.90 } else { 0.94 }
         emit_instance(mut p, mut counts, MESH_SPHERE, cx, cy, cz, 7.5, 2.0, 4.2, 0.0, 0.0, 0.0, 1.0, cloud_r, cloud_g, cloud_b, 0.92, MAT_PLAIN)
         emit_instance(mut p, mut counts, MESH_SPHERE, cx + 3.4, cy + 0.7, cz + 0.8, 5.2, 1.7, 3.4, 0.0, 0.0, 0.0, 1.0, cloud_r, cloud_g, cloud_b, 0.92, MAT_PLAIN)
+        emit_instance(mut p, mut counts, MESH_SPHERE, cx - 3.2, cy + 0.45, cz - 0.6, 4.4, 1.45, 3.0, 0.0, 0.0, 0.0, 1.0, cloud_r, cloud_g, cloud_b, 0.90, MAT_PLAIN)
     }
     // Spare cannonball pile
     emit_instance(mut p, mut counts, MESH_SPHERE, CANNON_X - 0.7, 0.42, -4.15, 0.84, 0.84, 0.84, 0.0, 0.0, 0.0, 1.0, 0.16, 0.16, 0.18, 1.0, MAT_METAL)
@@ -435,7 +453,7 @@ fn build_packet(mut s: State, mut p: Packet) {
             body_color(s.bodies[o + 13], s.bodies[o + 19], i, chapter_of(s.header[25]), mut col)
             let kind = s.bodies[o + 13]
             let mesh = if kind == KIND_BARREL || kind == KIND_LAMP_POST { MESH_CYLINDER } else if kind == KIND_LAMP_HEAD { MESH_SPHERE } else if kind == KIND_LAMP_CAP { MESH_CONE } else { MESH_BOX }
-            let mat = if kind == KIND_WOOD { MAT_WOOD } else if kind == KIND_GLASS { MAT_GLASS } else if kind == KIND_GLASS_GRID { MAT_MUNTIN } else if is_block(kind) { MAT_STUCCO } else if is_tile(kind) { MAT_TILE } else if kind == KIND_DRYWALL { MAT_PLAIN } else if kind == KIND_FABRIC { MAT_FABRIC } else if kind == KIND_METAL { MAT_METAL } else if kind == KIND_BARREL { MAT_BARREL } else if kind == KIND_GARAGE { MAT_GARAGE } else if kind == KIND_SHUTTER { MAT_SHUTTER } else if kind == KIND_DOOR { MAT_DOOR } else if kind == KIND_TRIM || kind == KIND_LAMP_HEAD { MAT_PLAIN } else if kind == KIND_LAMP_POST || kind == KIND_LAMP_CAP { MAT_METAL } else { MAT_STONE }
+            let mat = if kind == KIND_METAL && s.bodies[o + 20] > 1.0 && s.bodies[o + 21] < 0.8 { MAT_CONTAINER } else if kind == KIND_WOOD { MAT_WOOD } else if kind == KIND_GLASS { MAT_GLASS } else if kind == KIND_GLASS_GRID { MAT_MUNTIN } else if is_block(kind) { MAT_STUCCO } else if is_tile(kind) { MAT_TILE } else if kind == KIND_DRYWALL { MAT_PLAIN } else if kind == KIND_FABRIC { MAT_FABRIC } else if kind == KIND_METAL { MAT_METAL } else if kind == KIND_BARREL { MAT_BARREL } else if kind == KIND_GARAGE { MAT_GARAGE } else if kind == KIND_SHUTTER { MAT_SHUTTER } else if kind == KIND_DOOR { MAT_DOOR } else if kind == KIND_TRIM || kind == KIND_LAMP_HEAD { MAT_PLAIN } else if kind == KIND_LAMP_POST || kind == KIND_LAMP_CAP { MAT_METAL } else { MAT_STONE }
             emit_instance(mut p, mut counts, mesh, s.bodies[o + 0], s.bodies[o + 1], s.bodies[o + 2], s.bodies[o + 20] * 2.0, s.bodies[o + 21] * 2.0, s.bodies[o + 22] * 2.0, s.bodies[o + 6], s.bodies[o + 7], s.bodies[o + 8], s.bodies[o + 9], col[0], col[1], col[2], col[3], mat)
         }
     }
