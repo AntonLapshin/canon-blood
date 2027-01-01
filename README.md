@@ -13,11 +13,11 @@ purchasable cannonballs, and 40 levels. See [PLAN.md](PLAN.md).
 The Blood core (`main.blood`) owns simulation, physics, particles,
 camera and render-data generation, compiled to a zero-import Wasm module
 (~81 KB, ~27 KB gzipped). The current level is a destructible Florida
-CBS house: **485 individual rigid bodies** — concrete-block walls with
+CBS house: **504 individual rigid bodies** — concrete-block walls with
 stucco paint, concrete-tile gable roof on wood trusses, stud/drywall
 interior partition, doors, windows, garage door, porch, furniture,
-water heater, propane tank — held together by **1,509 breakable mortar
-bonds** that snap under real damage with dust bursts. Physics: OBB
+water heater, propane tank — held together by **1,895 breakable mortar
+bonds that fatigue under sustained load** that snap under real damage with dust bursts. Physics: OBB
 bodies, SAT collision with multi-point manifolds, sequential impulses
 with Coulomb friction and material restitution, sleeping bodies that
 wake on impact and chain-propagate, uniform-grid broadphase, adaptive
@@ -26,7 +26,7 @@ instanced draws from a frame packet, 2048px PCF shadow mapping,
 procedural material shaders (stucco block seams, barrel roof tiles,
 concrete joints, wood grain, glass fresnel, animated water, palm
 fronds), ACES tonemapping, shockwave/splash rings, 16,384 particles.
-You have 10 cannonballs; destroy 50% of the house to win. Aim with
+Unlimited cannonballs; destroy 50% of the house to win. Aim with
 the sliders or by dragging, scroll for power, FIRE / Space, R restart.
 
 Levels/progression (PLAN.md M3+) are paused while the house

@@ -105,6 +105,9 @@ void main() {
     n = normalize(vec3(w1 * 0.055, 1.0, w2 * 0.055));
     float sparkle = smoothstep(0.92, 1.0, noise(vWorld.xz * 3.2 + uTime * 0.7));
     base += sparkle * 0.35;
+    vec3 wview = normalize(uCam - vWorld);
+    float wfres = pow(1.0 - max(dot(n, wview), 0.0), 3.0);
+    base = mix(base, vec3(0.55, 0.72, 0.88), wfres * 0.65);
   } else if (mat == 8) {     // leaves
     float l = noise(vWorld.xz * 7.0 + vWorld.y * 5.0);
     base *= 0.70 + l * 0.60;
@@ -148,7 +151,12 @@ void main() {
   vec3 specCol = mix(vec3(1.0), base, metalness);
   float hemi = 0.34 + 0.30 * (n.y * 0.5 + 0.5);
   float shadow = (mat == 7) ? 1.0 : shadowFactor();
+  // subtle per-piece colour variation (tiles/blocks not uniform)
+  float pieceVar = 0.94 + hash(floor(vWorld.xz * 1.4) + floor(vWorld.yy * 1.4)) * 0.12;
+  base *= pieceVar;
   vec3 col = base * (hemi + diff * 1.05 * shadow) + specCol * spec * shadow;
+  // fake ambient occlusion near the ground / slab
+  col *= 0.82 + 0.18 * smoothstep(0.0, 1.6, vWorld.y);
   // Warm bounce from below (sand/grass) + cool sky ambient
   col += base * vec3(0.10, 0.08, 0.04) * clamp(-n.y, 0.0, 1.0);
   float dist = length(uCam - vWorld);
@@ -380,7 +388,7 @@ function ortho(l, r, b, t, n, f) {
 const SUN_DIR = [-0.45, 0.85, 0.35];
 const sunLen = Math.hypot(...SUN_DIR);
 const sunUnit = SUN_DIR.map((v) => v / sunLen);
-const lightVP = multiply(ortho(-40, 40, -40, 40, 5, 150),
+const lightVP = multiply(ortho(-46, 46, -46, 46, 5, 170),
   lookAt(sunUnit.map((v) => v * 70), [0, 0, 0]));
 
 // Instance buffer: 4 regions x 128 instances x 16 floats (see main.blood)
@@ -598,7 +606,7 @@ async function start() {
     }
 
     // HUD
-    $('shots').textContent = Math.floor(header[8]);
+    $('shots').textContent = '∞';
     const destroyedPct = header[23] > 0 ? Math.floor(header[24] / header[23] * 100) : 0;
     $('remaining').textContent = destroyedPct + '%';
     $('score').textContent = Math.floor(header[9]);
