@@ -221,6 +221,17 @@ void main() {
     rough = 0.82;
   } else if (mat == 24) {    // cloud (0018): flat, unshadowed feel
     rough = 1.0;
+  } else if (mat == 25) {    // iron cannonball (0019): smooth
+    rough = 0.28; metalness = 0.85;   // sphere, brass equator band
+    float band = smoothstep(0.10, 0.055, abs(vLocal.y));
+    base = mix(base, vec3(0.72, 0.50, 0.20), band * 0.9);
+    base *= 0.92 + noise(lp.xy * 26.0 + lp.z * 21.0) * 0.16;
+    float scratch = smoothstep(0.75, 0.98, noise(lp.xz * 42.0 + lp.y * 30.0));
+    base *= 1.0 - scratch * 0.18;
+  } else if (mat == 26) {    // distant horizon silhouette (0019):
+    rough = 1.0;              // pre-hazed colour, soft gradient
+    base *= 0.86 + (vLocal.y + 0.5) * 0.26;
+    base *= 0.96 + noise(vWorld.xz * 0.35 + vWorld.y * 0.8) * 0.08;
   }
   // Rounded-edge look for box pieces: bend the normal toward the edge
   // and darken the arris, so pieces catch a highlight like bevelled
@@ -247,16 +258,18 @@ void main() {
   // Hemisphere light: cool sky from above, warm ground bounce below.
   // (Per-piece colour variation is baked in Blood by body index now.)
   vec3 hemiCol = mix(vec3(0.40, 0.33, 0.23), vec3(0.46, 0.59, 0.80), n.y * 0.5 + 0.5);
-  float shadow = (mat == 7 || mat == 24) ? 1.0 : shadowFactor();
+  float shadow = (mat == 7 || mat == 24 || mat == 26) ? 1.0 : shadowFactor();
   vec3 col = base * (hemiCol * 0.92 + vec3(1.06, 0.96, 0.82) * diff * 1.05 * shadow)
            + specCol * spec * shadow;
   // fake ambient occlusion near the ground / slab
-  col *= 0.82 + 0.18 * smoothstep(0.0, 1.6, vWorld.y);
+  if (mat != 26) col *= 0.82 + 0.18 * smoothstep(0.0, 1.6, vWorld.y);
   // Warm bounce from below (sand/grass) + cool sky ambient
   col += base * vec3(0.10, 0.08, 0.04) * clamp(-n.y, 0.0, 1.0);
   float dist = length(uCam - vWorld);
   float fog = smoothstep(60.0, 190.0, dist);
-  col = mix(col, vec3(0.62, 0.76, 0.90), fog * 0.8);
+  // Horizon instances are pre-hazed per chapter (0019); scene
+  // fog would wash desert/port silhouettes blue.
+  if (mat != 26) col = mix(col, vec3(0.62, 0.76, 0.90), fog * 0.8);
   if (mat == 24) col = mix(col, vec3(1.04, 1.02, 1.0), 0.55);
   col = aces(col * 1.12);
   // Warm grade + slight saturation + vignette (in-shader, no post pass)
@@ -283,7 +296,7 @@ export const DEPTH_FS = `#version 300 es
 precision highp float; in float vMat; out vec4 outColor;
 void main() {
   int mat = int(vMat + 0.5);
-  if (mat == 4 || mat == 7 || mat == 20) discard;   // glass + water cast no shadow
+  if (mat == 4 || mat == 7 || mat == 20 || mat == 26) discard; // glass/water/horizon: no shadow
   outColor = vec4(gl_FragCoord.z, 0.0, 0.0, 1.0);
 }`;
 export const SKY_VS = `#version 300 es

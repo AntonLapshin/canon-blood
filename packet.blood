@@ -181,6 +181,95 @@ fn body_color(kind: f32, flash: f32, idx: u64, chapter: f32, mut out: [f32; 4]) 
 
 fn slab_glow_y() -> f32 { 2.42 }
 
+
+// Distant layered horizon (0019): continuous far land + hazy
+// silhouettes per chapter, replacing the bare sea/sand edge
+// (and the old blocky mesas / far-pier boxes). No physics;
+// scenery-audit exempt as distant background (x >= 30, see
+// tests/abi.test.mjs). Colours are pre-hazed toward the sky;
+// MAT_HORIZON adds a vertical gradient and skips scene fog.
+fn emit_horizon(mut p: Packet, mut counts: [u64; 36], ch: f32) {
+    if ch < 0.5 {
+        // Florida: far shore, forested hills, pine tree line,
+        // faint city skyline on the left, lighthouse right.
+        emit_instance(mut p, mut counts, MESH_BOX, 88.0, -1.2, 0.0, 36.0, 3.6, 250.0, 0.0, 0.0, 0.0, 1.0, 0.38, 0.50, 0.50, 1.0, MAT_HORIZON)
+        for i in 0..7 {
+            let hz = -96.0 + i.to_f32() * 32.0
+            let hx = 80.0 + hash01(i.to_f32() * 3.7) * 16.0
+            let hh = 11.0 + hash01(i.to_f32() * 7.1) * 6.0
+            emit_instance(mut p, mut counts, MESH_SPHERE, hx, -2.0, hz, 34.0, hh, 30.0, 0.0, 0.0, 0.0, 1.0,
+                0.26 + hash01(i.to_f32() * 1.3) * 0.05, 0.42, 0.40, 1.0, MAT_HORIZON)
+        }
+        emit_instance(mut p, mut counts, MESH_BOX, 58.0, -0.9, 0.0, 16.0, 3.0, 215.0, 0.0, 0.0, 0.0, 1.0, 0.20, 0.36, 0.30, 1.0, MAT_HORIZON)
+        for i in 0..22 {
+            let tz = -84.0 + i.to_f32() * 8.0
+            let tx = 52.0 + hash01(i.to_f32() * 5.3) * 9.0
+            let th = 5.5 + hash01(i.to_f32() * 9.7) * 3.2
+            emit_model(mut p, mut counts, MESH_MODEL_PINE, tx, 0.4, tz, th * 0.55, th, th * 0.55, hash01(i.to_f32() * 2.9) * 6.28, 0.50, 0.72, 0.68)
+        }
+        for i in 0..8 {
+            let tz = -70.0 + i.to_f32() * 19.0
+            let th = 4.5 + hash01(i.to_f32() * 4.1) * 2.0
+            emit_model(mut p, mut counts, MESH_MODEL_OAK, 50.0 + hash01(i.to_f32() * 6.7) * 6.0, 0.4, tz, th, th, th, hash01(i.to_f32() * 8.3) * 6.28, 0.55, 0.75, 0.66)
+        }
+        for i in 0..11 {
+            let bz = -72.0 + i.to_f32() * 4.4
+            let bh = 5.0 + hash01(i.to_f32() * 11.3) * 8.0
+            emit_instance(mut p, mut counts, MESH_BOX, 96.0, bh * 0.5 - 0.6, bz, 7.0, bh, 3.4, 0.0, 0.0, 0.0, 1.0, 0.45, 0.58, 0.72, 1.0, MAT_HORIZON)
+        }
+        emit_instance(mut p, mut counts, MESH_CYLINDER, 62.0, 2.6, 54.0, 2.4, 8.4, 2.4, 0.0, 0.0, 0.0, 1.0, 0.86, 0.80, 0.74, 1.0, MAT_HORIZON)
+        emit_instance(mut p, mut counts, MESH_CONE, 62.0, 7.6, 54.0, 3.0, 2.2, 3.0, 0.0, 0.0, 0.0, 1.0, 0.72, 0.36, 0.30, 1.0, MAT_HORIZON)
+    } else if ch < 1.5 {
+        // Desert: layered mesa/canyon ranges, adobe town
+        // silhouette with water tower, distant cacti.
+        emit_instance(mut p, mut counts, MESH_BOX, 92.0, -1.4, 0.0, 40.0, 3.6, 260.0, 0.0, 0.0, 0.0, 1.0, 0.78, 0.62, 0.50, 1.0, MAT_HORIZON)
+        for i in 0..7 {
+            let mz = -96.0 + i.to_f32() * 32.0
+            let mh = 10.0 + hash01(i.to_f32() * 3.9) * 5.0
+            emit_instance(mut p, mut counts, MESH_CONE, 98.0, mh * 0.5 - 2.2, mz, 42.0, mh, 36.0, 0.0, 0.0, 0.0, 1.0, 0.62, 0.44, 0.40, 1.0, MAT_HORIZON)
+        }
+        for i in 0..6 {
+            let mz = -78.0 + i.to_f32() * 31.0
+            let mh = 5.5 + hash01(i.to_f32() * 6.1) * 3.0
+            emit_instance(mut p, mut counts, MESH_BOX, 80.0, mh * 0.5 - 1.8, mz, 30.0, mh, 26.0, 0.0, 0.0, 0.0, 1.0, 0.68, 0.48, 0.36, 1.0, MAT_HORIZON)
+            emit_instance(mut p, mut counts, MESH_BOX, 80.0, mh - 1.6, mz, 19.0, mh * 0.5, 17.0, 0.0, 0.0, 0.0, 1.0, 0.72, 0.52, 0.39, 1.0, MAT_HORIZON)
+        }
+        emit_instance(mut p, mut counts, MESH_BOX, 54.0, -1.0, 0.0, 18.0, 3.4, 225.0, 0.0, 0.0, 0.0, 1.0, 0.74, 0.58, 0.42, 1.0, MAT_HORIZON)
+        for i in 0..9 {
+            let bz = 34.0 + i.to_f32() * 3.6
+            let bh = 3.2 + hash01(i.to_f32() * 8.7) * 3.4
+            emit_instance(mut p, mut counts, MESH_BOX, 66.0, bh * 0.5 - 0.4, bz, 6.0, bh, 3.0, 0.0, 0.0, 0.0, 1.0, 0.85, 0.70, 0.55, 1.0, MAT_HORIZON)
+        }
+        emit_model(mut p, mut counts, MESH_MODEL_WATERTOWER, 70.0, 0.2, 27.0, 4.2, 11.0, 4.2, 0.4, 0.92, 0.86, 0.80)
+        for i in 0..6 {
+            let cz = -62.0 + i.to_f32() * 9.0
+            emit_model(mut p, mut counts, MESH_MODEL_CACTUS, 50.0 + hash01(i.to_f32() * 4.9) * 5.0, 0.5, cz, 2.2, 4.6, 2.0, hash01(i.to_f32() * 7.7) * 6.28, 0.85, 0.80, 0.62)
+        }
+    } else {
+        // Port: continuous far shore, city skyline, warehouses,
+        // cranes and container stacks across the bay.
+        emit_instance(mut p, mut counts, MESH_BOX, 88.0, -1.0, 0.0, 38.0, 3.8, 255.0, 0.0, 0.0, 0.0, 1.0, 0.40, 0.46, 0.52, 1.0, MAT_HORIZON)
+        for i in 0..15 {
+            let bz = -86.0 + i.to_f32() * 12.0
+            let bh = 7.0 + hash01(i.to_f32() * 9.3) * 12.0
+            emit_instance(mut p, mut counts, MESH_BOX, 102.0, bh * 0.5 - 0.5, bz, 9.0, bh, 8.0, 0.0, 0.0, 0.0, 1.0,
+                0.36 + hash01(i.to_f32() * 2.1) * 0.06, 0.44, 0.56, 1.0, MAT_HORIZON)
+        }
+        for i in 0..5 {
+            let wz = -60.0 + i.to_f32() * 30.0
+            emit_instance(mut p, mut counts, MESH_BOX, 76.0, 2.8, wz, 13.0, 7.4, 19.0, 0.0, 0.0, 0.0, 1.0, 0.36, 0.42, 0.50, 1.0, MAT_HORIZON)
+            emit_model(mut p, mut counts, MESH_MODEL_CRANE, 68.0, 0.9, wz + 13.0, 7.0, 15.0, 9.0, -1.2, 0.55, 0.62, 0.75)
+        }
+        for i in 0..10 {
+            let cz = -66.0 + i.to_f32() * 14.0
+            emit_model(mut p, mut counts, MESH_MODEL_CONTAINER, 70.0, 0.9, cz, 2.4, 2.2, 6.2, 1.5708, 0.60, 0.66, 0.78)
+            if i % 2 == 0 {
+                emit_model(mut p, mut counts, MESH_MODEL_CONTAINER, 70.0, 3.1, cz, 2.4, 2.2, 6.2, 1.5708, 0.68, 0.62, 0.74)
+            }
+        }
+    }
+}
+
 fn build_packet(mut s: State, mut p: Packet) {
     let counts: [u64; 36] = [0; 36]
     let t = s.header[0]
@@ -191,21 +280,12 @@ fn build_packet(mut s: State, mut p: Packet) {
         emit_instance(mut p, mut counts, MESH_PLANE, 0.0, SEA_Y, 0.0, 340.0, 1.0, 340.0, 0.0, 0.0, 0.0, 1.0, 0.04, 0.25, 0.44, 0.94, MAT_WATER)
         emit_instance(mut p, mut counts, MESH_CYLINDER, 0.0, -1.85, 0.0, 31.6, 3.4, 22.1, 0.0, 0.0, 0.0, 1.0, 0.45, 0.38, 0.30, 1.0, MAT_ROCK)
         emit_instance(mut p, mut counts, MESH_CYLINDER, 0.0, 0.02, 0.0, 31.0, 0.4, 21.5, 0.0, 0.0, 0.0, 1.0, 0.23, 0.47, 0.23, 1.0, MAT_GRASS)
+        emit_horizon(mut p, mut counts, ch)
     } else if ch < 1.5 {
         emit_instance(mut p, mut counts, MESH_PLANE, 0.0, SEA_Y + 0.9, 0.0, 340.0, 1.0, 340.0, 0.0, 0.0, 0.0, 1.0, 0.78, 0.63, 0.43, 1.0, MAT_PLAIN)
         emit_instance(mut p, mut counts, MESH_CYLINDER, 0.0, -1.85, 0.0, 31.6, 3.4, 22.1, 0.0, 0.0, 0.0, 1.0, 0.62, 0.44, 0.32, 1.0, MAT_ROCK)
         emit_instance(mut p, mut counts, MESH_CYLINDER, 0.0, 0.02, 0.0, 31.0, 0.4, 21.5, 0.0, 0.0, 0.0, 1.0, 0.80, 0.65, 0.45, 1.0, MAT_PLAIN)
-        // Distant mesas on the horizon.
-        for mi in 0..5 {
-            // Behind the structure only, hazy and low.
-            let mx = 62.0 + mi.to_f32() * 16.0
-            let mz = -64.0 + mi.to_f32() * 32.0
-            let mh = 6.0 + (mi % 3).to_f32() * 2.5
-            if absf(mz) > 14.0 {
-                emit_instance(mut p, mut counts, MESH_BOX, mx, mh * 0.5 - 3.6, mz, 34.0, mh, 20.0, 0.0, 0.0, 0.0, 1.0, 0.74, 0.56, 0.43, 1.0, MAT_ROCK)
-                emit_instance(mut p, mut counts, MESH_BOX, mx + 4.0, mh - 3.4, mz, 20.0, mh * 0.55, 14.0, 0.0, 0.0, 0.0, 1.0, 0.70, 0.51, 0.39, 1.0, MAT_ROCK)
-            }
-        }
+        emit_horizon(mut p, mut counts, ch)
         // Cacti + dry rocks (0018 imported models), centres kept
         // on the raised island (island_q < 0.90) — before, scatter
         // normalized by diameters put them past the shore.
@@ -233,17 +313,7 @@ fn build_packet(mut s: State, mut p: Packet) {
         emit_instance(mut p, mut counts, MESH_PLANE, 0.0, SEA_Y, 0.0, 340.0, 1.0, 340.0, 0.0, 0.0, 0.0, 1.0, 0.05, 0.16, 0.26, 0.94, MAT_WATER)
         emit_instance(mut p, mut counts, MESH_CYLINDER, 0.0, -1.85, 0.0, 31.6, 3.4, 22.1, 0.0, 0.0, 0.0, 1.0, 0.36, 0.37, 0.39, 1.0, MAT_ROCK)
         emit_instance(mut p, mut counts, MESH_CYLINDER, 0.0, 0.02, 0.0, 31.0, 0.4, 21.5, 0.0, 0.0, 0.0, 1.0, 0.42, 0.44, 0.46, 1.0, MAT_CONCRETE)
-        // Distant port across the bay (0018): warehouses/cranes
-        // stand on a far pier strip, not in open water (the 0016
-        // silhouettes read as gray blocks floating in the sea).
-        emit_instance(mut p, mut counts, MESH_BOX, 62.0, SEA_Y + 0.5, 0.0, 12.0, 1.6, 110.0, 0.0, 0.0, 0.0, 1.0, 0.40, 0.42, 0.45, 1.0, MAT_CONCRETE)
-        for mi in 0..4 {
-            let mx = 62.0
-            let mz = -42.0 + mi.to_f32() * 27.0
-            emit_instance(mut p, mut counts, MESH_BOX, mx, SEA_Y + 4.3, mz, 9.0, 6.0, 16.0, 0.0, 0.0, 0.0, 1.0, 0.42, 0.47, 0.54, 1.0, MAT_PLAIN)
-            emit_model(mut p, mut counts, MESH_MODEL_CRANE, mx - 3.0, SEA_Y + 1.3, mz + 10.0, 5.0, 10.0, 6.0, -1.2, 0.85, 0.9, 1.0)
-            emit_model(mut p, mut counts, MESH_MODEL_CONTAINER, mx + 2.0, SEA_Y + 1.3, mz - 10.5, 1.6, 1.5, 3.8, 1.5708, 0.8, 0.85, 0.95)
-        }
+        emit_horizon(mut p, mut counts, ch)
         // Scenery container stacks on the apron (0018 models,
         // centres island_q < 0.90; before at z=+-9.3 they hung
         // over the water at q up to 1.77).
@@ -406,15 +476,13 @@ fn build_packet(mut s: State, mut p: Packet) {
         emit_model(mut p, mut counts, MESH_MODEL_PATHSTONES, sx, 0.24, 1.8 + sinf(si.to_f32() * 2.1) * 0.14, 0.85, 0.14, 0.85, si.to_f32() * 0.9, 1.0, 1.0, 1.0)
     }
     // Street props (0018 models): car in the driveway (Florida /
-    // desert), street lamps + fence + sign along the road.
+    // desert), fence + sign along the road. Road lamps are
+    // destructible bodies since 0019 (build_road_lamps), not
+    // scenery models — the ball used to pass through them.
     if ch < 1.5 {
         let car_y = if lvl2 { 0.30 } else { 0.28 }
         emit_model(mut p, mut counts, MESH_MODEL_CAR, -0.4, car_y, -3.45, 1.8, 1.5, 3.6, 1.5708,
             if ch > 0.5 { 1.12 } else { 0.92 }, if ch > 0.5 { 0.98 } else { 1.0 }, if ch > 0.5 { 0.82 } else { 1.12 })
-    }
-    for li in 0..4 {
-        let lz = -6.6 + li.to_f32() * 4.4
-        emit_model(mut p, mut counts, MESH_MODEL_STREETLAMP, -2.3, 0.22, lz, 0.3, 4.3, 1.05, -1.5708, 1.0, 1.0, 1.0)
     }
     if ch < 0.5 {
         for fi in 0..3 {
@@ -516,11 +584,12 @@ fn build_packet(mut s: State, mut p: Packet) {
         emit_instance(mut p, mut counts, MESH_MODEL_CLOUD, cx, cy, cz, 8.5, 1.7, 5.2, 0.0, sinf(i.to_f32() * 1.1), 0.0, cosf(i.to_f32() * 1.1), cloud_r, cloud_g, cloud_b, 0.92, MAT_CLOUD)
         emit_instance(mut p, mut counts, MESH_MODEL_CLOUD, cx + 3.6, cy + 0.6, cz + 0.8, 5.6, 1.35, 3.8, 0.0, sinf(i.to_f32() * 2.3), 0.0, cosf(i.to_f32() * 2.3), cloud_r, cloud_g, cloud_b, 0.90, MAT_CLOUD)
     }
-    // Spare cannonball pile on the island (0018 model; was at
-    // x=-16.2 over the water)
-    emit_model(mut p, mut counts, MESH_MODEL_CANNONBALL, -13.8, 0.22, -3.6, 0.84, 0.84, 0.84, 0.4, 1.0, 1.0, 1.0)
-    emit_model(mut p, mut counts, MESH_MODEL_CANNONBALL, -12.95, 0.22, -3.75, 0.84, 0.84, 0.84, 1.7, 1.0, 1.0, 1.0)
-    emit_model(mut p, mut counts, MESH_MODEL_CANNONBALL, -13.38, 0.92, -3.68, 0.84, 0.84, 0.84, 2.9, 1.0, 1.0, 1.0)
+    // Spare cannonball pile (0019: smooth sphere + iron
+    // material, same as fired balls; the 48-tri model read as
+    // a faceted rock)
+    emit_instance(mut p, mut counts, MESH_SPHERE, -13.8, 0.64, -3.6, 0.84, 0.84, 0.84, 0.0, sinf(0.2), 0.0, cosf(0.2), 0.16, 0.18, 0.22, 1.0, MAT_BALL)
+    emit_instance(mut p, mut counts, MESH_SPHERE, -12.95, 0.64, -3.75, 0.84, 0.84, 0.84, 0.0, sinf(0.85), 0.0, cosf(0.85), 0.16, 0.18, 0.22, 1.0, MAT_BALL)
+    emit_instance(mut p, mut counts, MESH_SPHERE, -13.38, 1.34, -3.68, 0.84, 0.84, 0.84, 0.0, sinf(1.45), 0.0, cosf(1.45), 0.16, 0.18, 0.22, 1.0, MAT_BALL)
     // Targets. Blocks keep the chamfered-box look (Anton, 0018);
     // barrels and shipping-container bodies use imported models
     // with the same OBB physics. Drowning bodies fade via
@@ -553,21 +622,34 @@ fn build_packet(mut s: State, mut p: Packet) {
                 let mesh = if kind == KIND_LAMP_POST { MESH_CYLINDER } else if kind == KIND_LAMP_HEAD { MESH_SPHERE } else if kind == KIND_LAMP_CAP { MESH_CONE } else { MESH_BOX }
                 let mat = if kind == KIND_WOOD { MAT_WOOD } else if kind == KIND_GLASS { MAT_GLASS } else if kind == KIND_GLASS_GRID { MAT_MUNTIN } else if is_block(kind) { MAT_STUCCO } else if is_tile(kind) { MAT_TILE } else if kind == KIND_DRYWALL { MAT_PLAIN } else if kind == KIND_FABRIC { MAT_FABRIC } else if kind == KIND_METAL { MAT_METAL } else if kind == KIND_GARAGE { MAT_GARAGE } else if kind == KIND_SHUTTER { MAT_SHUTTER } else if kind == KIND_DOOR { MAT_DOOR } else if kind == KIND_TRIM || kind == KIND_LAMP_HEAD { MAT_PLAIN } else if kind == KIND_LAMP_POST || kind == KIND_LAMP_CAP { MAT_METAL } else { MAT_STONE }
                 emit_instance(mut p, mut counts, mesh, s.bodies[o + 0], s.bodies[o + 1], s.bodies[o + 2], s.bodies[o + 20] * 2.0, s.bodies[o + 21] * 2.0, s.bodies[o + 22] * 2.0, s.bodies[o + 6], s.bodies[o + 7], s.bodies[o + 8], s.bodies[o + 9], col[0], col[1], col[2], alpha, mat)
+                if kind == KIND_LAMP_POST {
+                    // Flared base drawn as part of the post body
+                    // (0019): offset along the body's local -Y so
+                    // it topples with the post as one object.
+                    let boff: [f32; 3] = [0.0, 0.0, 0.0]
+                    quat_rotate(s.bodies[o + 6], s.bodies[o + 7], s.bodies[o + 8], s.bodies[o + 9], 0.0, -s.bodies[o + 21] + 0.14, 0.0, mut boff)
+                    emit_instance(mut p, mut counts, MESH_CYLINDER, s.bodies[o + 0] + boff[0], s.bodies[o + 1] + boff[1], s.bodies[o + 2] + boff[2],
+                        0.58, 0.30, 0.58, s.bodies[o + 6], s.bodies[o + 7], s.bodies[o + 8], s.bodies[o + 9], col[0], col[1], col[2], alpha, MAT_METAL)
+                }
             }
         }
     }
-    // Balls (0018 cannonball model; explosive tinted red;
-    // sinking balls fade)
+    // Balls (0019: smooth high-segment sphere, iron material;
+    // explosive variant deep red with the same equator band;
+    // orientation from integrated rolling quaternion, so a
+    // resting ball no longer spins in place; sinking fades)
     for i in 0..MAX_BALLS {
         let o = i * BALL_STRIDE
         if s.balls[o + 6] > 0.0 {
             let btype = s.balls[o + 8]
             let bscale = BALL_R * 2.0
-            let br = if btype > 1.5 { 2.2 } else { 1.0 }
-            let bg = if btype > 1.5 { 0.45 } else { 1.0 }
-            let bb = if btype > 1.5 { 0.35 } else { 1.0 }
+            let br = if btype > 1.5 { 0.55 } else { 0.16 }
+            let bg = if btype > 1.5 { 0.09 } else { 0.18 }
+            let bb = if btype > 1.5 { 0.07 } else { 0.22 }
             let balpha = if s.balls[o + 10] > 0.0 { clampf(s.balls[o + 10] / 1.2, 0.0, 1.0) } else { 1.0 }
-            emit_instance(mut p, mut counts, MESH_MODEL_CANNONBALL, s.balls[o + 0], s.balls[o + 1], s.balls[o + 2], bscale, bscale, bscale, 0.0, sinf(s.balls[o + 7] * 2.0), 0.0, cosf(s.balls[o + 7] * 2.0), br, bg, bb, balpha, MAT_MODEL)
+            let bqw = if s.balls[o + 14] == 0.0 && s.balls[o + 11] == 0.0 { 1.0 } else { s.balls[o + 14] }
+            emit_instance(mut p, mut counts, MESH_SPHERE, s.balls[o + 0], s.balls[o + 1], s.balls[o + 2], bscale, bscale, bscale,
+                s.balls[o + 11], s.balls[o + 12], s.balls[o + 13], bqw, br, bg, bb, balpha, MAT_BALL)
         }
     }
     // Shockwave / splash rings

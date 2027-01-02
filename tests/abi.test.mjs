@@ -30,7 +30,7 @@ test('instance regions match Blood packet generation and host', () => {
 test('packet/state sizes in Blood match host typed-array layout', () => {
   const core = read('core.blood');
   const host = read('host/host.js');
-  assert.match(core, /cb_state_size\(\) -> u32 \{\s*1193280/);
+  assert.match(core, /cb_state_size\(\) -> u32 \{\s*1195328/);
   assert.match(core, /cb_packet_size\(\) -> u32 \{\s*788672/);
   assert.match(host, /4096 \* 16/);          // instances view
   assert.match(host, /16384 \* 8/);         // particles view
@@ -111,7 +111,8 @@ test('scenery audit: no ground objects outside the island, all 41 levels (0018)'
         const o = (bases[k] + i) * 16;
         const [x, y, z, sx] = [inst[o], inst[o + 1], inst[o + 2], inst[o + 3]];
         // Exempt: boat (26, on water), clouds (27), sea/island
-        // discs, distant background (mesas/far pier), cannon pier.
+        // discs, distant horizon background (x>=30, 0019 layered
+        // landforms/skyline with no physics), cannon pier.
         if (k === 26 || k === 27 || y >= 10 || Math.abs(sx) >= 20 || x >= 30) continue;
         if (x < -12.5 && Math.abs(z) < 2.6 && y < 3) continue;
         const q = (x / 15.5) ** 2 + (z / 10.75) ** 2;
@@ -142,4 +143,35 @@ test('dist artifact complete and subpath-safe (relative imports)', () => {
   }
   assert.match(read('host/index.html'), /src="host\.js"/);
   assert.match(read('tools/build.sh'), /host\/models\.js/);
+});
+
+test('0019: round ball, solid lamps, horizon, no scenery lamps', async () => {
+  // Smooth sphere geometry for the cannonball.
+  const geom = read('host/geometry.js');
+  const seg = Number(geom.match(/sphereGeometry\(seg = (\d+), rings = (\d+)\)/)[1]);
+  const rings = Number(geom.match(/sphereGeometry\(seg = (\d+), rings = (\d+)\)/)[2]);
+  assert.ok(seg >= 48 && rings >= 32, `sphere ${seg}x${rings}`);
+  assert.ok(seg * rings * 2 >= 3000, 'sphere triangle count');
+  const { e, sp, pp } = await loadCore();
+  for (const lvl of [9, 20, 30]) {
+    e.cb_tick(sp, pp, 1 / 60, 0, 0, 0, 11, 30, lvl, 0, 0);
+    const h = new Float32Array(e.memory.buffer, pp, 80);
+    const inst = new Float32Array(e.memory.buffer, pp + 320, 4096 * 16);
+    let horizon = 0;
+    for (let i = 0; i < 4096; i++) {
+      if (inst[i * 16 + 15] === 26 && inst[i * 16] > 30) horizon++;
+    }
+    assert.ok(horizon > 15, `level ${lvl} horizon instances ${horizon}`);
+    assert.equal(h[32 + 19], 0, `level ${lvl} scenery streetlamps`);
+    assert.equal(h[32 + 28], 0, `level ${lvl} model cannonballs`);
+    // Road lamp bodies present at x=-2.3 (4 lamps x 3 bodies).
+    const bodies = new Float32Array(e.memory.buffer, sp + 128, 768 * 36);
+    let road = 0;
+    for (let i = 0; i < h[23]; i++) {
+      const o = i * 36;
+      if (bodies[o + 16] > 0 && bodies[o + 13] >= 17 && bodies[o + 13] <= 19
+          && Math.abs(bodies[o + 28] + 2.3) < 0.01) road++;
+    }
+    assert.equal(road, 12, `level ${lvl} road lamp bodies`);
+  }
 });

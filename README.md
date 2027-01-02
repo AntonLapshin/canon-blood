@@ -67,11 +67,19 @@ points by piece value (propane tank 500, lamp head 150, block 40…)
 times a combo multiplier that builds while destruction chains
 within 2.5 s (up to ×3), floating +points popups, best score per
 level kept in localStorage, milestone toasts at 25/50/75/90%.
-Lamp posts (terrace pair + Level 2 yard lamp) are destructible
-bodies — base, post segments, shattering lantern head, cap.
+Lamp posts are whole destructible objects (0019): terrace pair,
+Level 2 yard lamp and four road lamps in front of every
+structure, each post (with flared base) + shattering lantern
+head + cap welded together — the ball collides, slows and can
+topple them. The cannonball is a smooth 48x32 sphere with iron
+shading and a brass equator band (explosive variant deep red);
+its orientation integrates from rolling velocity, so a resting
+ball stops spinning instead of rotating in place. Each chapter
+has a layered distant horizon: forested hills + faint skyline
+(Florida), mesa ranges + desert town, port skyline + cranes.
 Scenery fidelity (0018): 30 imported CC0 Kenney models (palms,
 pines, oaks, grass, flowers, bushes, hedges, cacti, rocks, car,
-street lamps, fences, crane, tank, silo, containers, boat, clouds
+fences, crane, tank, silo, containers, boat, clouds
 and more; see ASSETS.md) rendered as instanced vertex-coloured
 meshes alongside the procedural chamfered blocks, which keep their
 look. All scenery is clamped onto the island (the physics island
@@ -107,7 +115,7 @@ Arch/Omarchy, `sudo apt install clang lld` on Debian/Ubuntu,
 ```sh
 curl -fsSL https://blood-lang.org/install.sh | sh
 export PATH="$HOME/.blood/bin:$PATH"
-blood test          # Blood unit/determinism tests (22)
+blood test          # Blood unit/determinism tests (25)
 ./tools/build.sh    # -> dist/ (canon_blood.wasm + host modules)
 node --test tests/career.test.mjs tests/abi.test.mjs  # economy/ABI
 node tools/sim.mjs --levels 9,12,24,36   # headless sim harness

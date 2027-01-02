@@ -29,7 +29,7 @@ uint16 indices) and emits base64 geometry in `host/models.js`
 | 16 | crate | `crate.glb` | [Platformer Kit 4.1](https://kenney.nl/assets/platformer-kit) | 156 |
 | 17 | container | `shipping-container-a.glb` | [City Kit Industrial 2.0](https://kenney.nl/assets/city-kit-industrial) | 402 |
 | 18 | car | `sedan.glb` | [Car Kit 3.1](https://kenney.nl/assets/car-kit) | 2032 |
-| 19 | streetlamp | `light-curved.glb` | [City Kit Roads 2.2](https://kenney.nl/assets/city-kit-roads) | 92 |
+| 19 | streetlamp | `light-curved.glb` | [City Kit Roads 2.2](https://kenney.nl/assets/city-kit-roads) | 92 | (unused since 0019: road lamps are destructible bodies) |
 | 20 | crane | `crane.glb` | [Factory Kit 3.0](https://kenney.nl/assets/factory-kit) | 564 |
 | 21 | tank | `detail-tank-large.glb` | [City Kit Industrial 2.0](https://kenney.nl/assets/city-kit-industrial) | 566 |
 | 22 | silo | `hopper-round.glb` | [Factory Kit 3.0](https://kenney.nl/assets/factory-kit) | 144 |
@@ -38,7 +38,7 @@ uint16 indices) and emits base64 geometry in `host/models.js`
 | 25 | cone | `cone.glb` | [Factory Kit 3.0](https://kenney.nl/assets/factory-kit) | 66 |
 | 26 | boat | `boat-row-small.glb` | [Pirate Kit 2.1](https://kenney.nl/assets/pirate-kit) | 168 |
 | 27 | cloud | `rock_largeA.glb` | [Nature Kit 2.1](https://kenney.nl/assets/nature-kit) | 80 |
-| 28 | cannonball | `cannon-ball.glb` | [Pirate Kit 2.1](https://kenney.nl/assets/pirate-kit) | 48 |
+| 28 | cannonball | `cannon-ball.glb` | [Pirate Kit 2.1](https://kenney.nl/assets/pirate-kit) | 48 | (unused since 0019: ball is a smooth procedural sphere) |
 | 29 | planter | `planter.glb` | [City Kit Suburban 2.0](https://kenney.nl/assets/city-kit-suburban) | 204 |
 | 30 | pathstones | `path-stones-long.glb` | [City Kit Suburban 2.0](https://kenney.nl/assets/city-kit-suburban) | 48 |
 | 31 | log | `log.glb` | [Nature Kit 2.1](https://kenney.nl/assets/nature-kit) | 200 |

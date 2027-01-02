@@ -690,20 +690,101 @@ fn step_physics(mut s: State, dt: f32) {
             if s.balls[bo + 7] < 2.5 && rand01(mut s) < 0.30 {
                 spawn_particle(mut s, s.balls[bo + 0], s.balls[bo + 1], s.balls[bo + 2], 0.0, 0.25, 0.0, 0.85, 0.24, 0.52, 0.50, 0.47, -0.12)
             }
+            // Floor contact (0019 rework). Before: every downward
+            // touch bounced vy=impact*0.34, so a ball wedged
+            // against a wall kept a residual vy~+0.03 forever,
+            // gravity cancelled, ball frozen mid-contact while
+            // the packet spun it from age. Now: bounce only on a
+            // real impact; below that the ball is supported —
+            // vy=0, rolling friction bleeds horizontal speed,
+            // static friction zeroes creep, and after 3 s of
+            // supported rest the ball despawns cleanly.
             let floor = surface_y(s.header[25], s.balls[bo + 0], s.balls[bo + 2])
-            if floor > -100.0 && s.balls[bo + 1] < floor + BALL_R && s.balls[bo + 4] < 0.0 {
+            let supported = false
+            if floor > -100.0 && s.balls[bo + 1] <= floor + BALL_R + 0.001 && s.balls[bo + 4] < 0.35 {
                 s.balls[bo + 1] = floor + BALL_R
                 let impact = -s.balls[bo + 4]
                 if s.balls[bo + 8] > 1.5 && impact > 3.0 {
                     s.balls[bo + 6] = 0.0
                     explode(mut s, s.balls[bo + 0], floor + 0.5, s.balls[bo + 2], 1.0)
-                }
-                s.balls[bo + 4] = impact * 0.34
-                s.balls[bo + 3] *= 0.68
-                s.balls[bo + 5] *= 0.68
-                if impact > 2.0 {
+                } else if impact > 2.2 {
+                    s.balls[bo + 4] = impact * 0.34
+                    s.balls[bo + 3] *= 0.68
+                    s.balls[bo + 5] *= 0.68
                     burst(mut s, s.balls[bo + 0], floor + 0.15, s.balls[bo + 2], 5, 1.2, 1.3, 0.36, 0.50, 0.46, 0.40, 0.45, -0.15)
+                } else {
+                    supported = true
+                    s.balls[bo + 4] = 0.0
+                    let roll = clampf(1.0 - 2.4 * dt, 0.0, 1.0)
+                    s.balls[bo + 3] *= roll
+                    s.balls[bo + 5] *= roll
+                    let hs2 = s.balls[bo + 3] * s.balls[bo + 3] + s.balls[bo + 5] * s.balls[bo + 5]
+                    if hs2 < 0.12 {
+                        s.balls[bo + 3] = 0.0
+                        s.balls[bo + 5] = 0.0
+                    }
                 }
+            }
+            if supported && s.balls[bo + 3] == 0.0 && s.balls[bo + 5] == 0.0 {
+                s.balls[bo + 15] += dt
+                if s.balls[bo + 15] > 3.0 {
+                    s.balls[bo + 6] = 0.0
+                }
+            } else if s.balls[bo + 15] < 0.0 {
+                // Supported-contact marker from ball-vs-body
+                // (resting on top of a body): not wedged.
+                s.balls[bo + 15] = 0.0
+            } else if s.balls[bo + 3] * s.balls[bo + 3] + s.balls[bo + 4] * s.balls[bo + 4] + s.balls[bo + 5] * s.balls[bo + 5] > 1.0 {
+                s.balls[bo + 15] = 0.0
+            } else if s.balls[bo + 7] > 0.4 && floor > -100.0 && s.balls[bo + 1] > floor + BALL_R + 0.15
+                && s.balls[bo + 3] * s.balls[bo + 3] + s.balls[bo + 4] * s.balls[bo + 4] + s.balls[bo + 5] * s.balls[bo + 5] < 0.36 {
+                // Anti-wedge (0019): slow, airborne, unsupported
+                // for >0.35 s = embedded in a seam pocket hanging
+                // static. Pop back toward the cannon and fall.
+                s.balls[bo + 15] += dt
+                if s.balls[bo + 15] > 0.35 {
+                    s.balls[bo + 15] = 0.0
+                    s.balls[bo + 3] = -2.4
+                    s.balls[bo + 4] = 1.6
+                    s.balls[bo + 5] = 0.0
+                }
+            }
+            // Orientation (0019): integrated from rolling velocity
+            // (omega = up x v / r, capped), NOT from age. A resting
+            // or wedged ball therefore stops spinning instead of
+            // rotating in place forever. Zero quaternion (manually
+            // placed balls in tests) is repaired to identity.
+            let qlen2 = s.balls[bo + 11] * s.balls[bo + 11] + s.balls[bo + 12] * s.balls[bo + 12]
+                + s.balls[bo + 13] * s.balls[bo + 13] + s.balls[bo + 14] * s.balls[bo + 14]
+            if qlen2 < 0.25 {
+                s.balls[bo + 11] = 0.0
+                s.balls[bo + 12] = 0.0
+                s.balls[bo + 13] = 0.0
+                s.balls[bo + 14] = 1.0
+            }
+            let hs = sqrtf(s.balls[bo + 3] * s.balls[bo + 3] + s.balls[bo + 5] * s.balls[bo + 5])
+            if hs > 0.05 && s.balls[bo + 6] > 0.0 {
+                let omega = clampf(hs / BALL_R, 0.0, 16.0)
+                let half_ang = omega * dt * 0.5
+                let sn = sinf(half_ang) / hs
+                let dqx = s.balls[bo + 5] * sn
+                let dqz = -s.balls[bo + 3] * sn
+                let dqw = cosf(half_ang)
+                let qx = s.balls[bo + 11]
+                let qy = s.balls[bo + 12]
+                let qz = s.balls[bo + 13]
+                let qw = s.balls[bo + 14]
+                // q' = dq (x) q, dq has no y component.
+                s.balls[bo + 11] = dqw * qx + dqx * qw - dqz * qy
+                s.balls[bo + 12] = dqw * qy + dqz * qx - dqx * qz
+                s.balls[bo + 13] = dqw * qz + dqz * qw + dqx * qy
+                s.balls[bo + 14] = dqw * qw - dqx * qx - dqz * qz
+                let inv = 1.0 / sqrtf(s.balls[bo + 11] * s.balls[bo + 11] + s.balls[bo + 12] * s.balls[bo + 12]
+                    + s.balls[bo + 13] * s.balls[bo + 13] + s.balls[bo + 14] * s.balls[bo + 14])
+                s.balls[bo + 11] *= inv
+                s.balls[bo + 12] *= inv
+                s.balls[bo + 13] *= inv
+                s.balls[bo + 14] *= inv
             }
             // Water entry (0018): off-island in a water chapter.
             // Explosive balls detonate on the surface; standard
@@ -1246,27 +1327,123 @@ fn step_physics(mut s: State, dt: f32) {
                             let qw = s.bodies[o + 9]
                             let local: [f32; 3] = [0.0, 0.0, 0.0]
                             quat_rotate(-qx, -qy, -qz, qw, dx, dy, dz, mut local)
-                            let cx = clampf(local[0], -s.bodies[o + 20], s.bodies[o + 20])
-                            let cy = clampf(local[1], -s.bodies[o + 21], s.bodies[o + 21])
-                            let cz = clampf(local[2], -s.bodies[o + 22], s.bodies[o + 22])
-                            let closest: [f32; 3] = [0.0, 0.0, 0.0]
-                            quat_rotate(qx, qy, qz, qw, cx, cy, cz, mut closest)
-                            let px = s.bodies[o + 0] + closest[0]
-                            let py = s.bodies[o + 1] + closest[1]
-                            let pz = s.bodies[o + 2] + closest[2]
-                            let nx0 = s.balls[bo + 0] - px
-                            let ny0 = s.balls[bo + 1] - py
-                            let nz0 = s.balls[bo + 2] - pz
-                            let dist = sqrtf(nx0 * nx0 + ny0 * ny0 + nz0 * nz0)
-                            if dist < BALL_R {
-                                let nx = if dist > 0.0001 { nx0 / dist } else { 0.0 }
-                                let ny = if dist > 0.0001 { ny0 / dist } else { 1.0 }
-                                let nz = if dist > 0.0001 { nz0 / dist } else { 0.0 }
-                                let depth = BALL_R - dist
-                                // Push ball out, push body in (inverse mass)
-                                let inv_body = 1.0 / s.bodies[o + 14]
+                            // Sphere-vs-OBB contact (0019 rework).
+                            // Before: closest-point normal only, and
+                            // a centre INSIDE the box fell back to
+                            // n=(0,1,0), depth=BALL_R — repeatedly
+                            // pushing the ball up and cancelling
+                            // gravity (airborne freeze). At brick
+                            // seams, corner normals of adjacent
+                            // bricks opposed each other and pocketed
+                            // the ball. Now: inside centres exit via
+                            // the minimum-penetration face, and a
+                            // dominant face axis snaps the contact
+                            // to that face plane across seams.
+                            let hx = s.bodies[o + 20]
+                            let hy = s.bodies[o + 21]
+                            let hz = s.bodies[o + 22]
+                            let ox = absf(local[0]) - hx
+                            let oy = absf(local[1]) - hy
+                            let oz = absf(local[2]) - hz
+                            let ln: [f32; 3] = [0.0, 0.0, 0.0]
+                            let lc: [f32; 3] = [clampf(local[0], -hx, hx), clampf(local[1], -hy, hy), clampf(local[2], -hz, hz)]
+                            let depth: f32 = -1.0
+                            if ox < 0.0 && oy < 0.0 && oz < 0.0 {
+                                // Centre inside: nearest face wins.
+                                if ox >= oy && ox >= oz {
+                                    ln[0] = if local[0] >= 0.0 { 1.0 } else { -1.0 }
+                                    lc[0] = ln[0] * hx
+                                    depth = BALL_R - ox
+                                } else if oy >= oz {
+                                    ln[1] = if local[1] >= 0.0 { 1.0 } else { -1.0 }
+                                    lc[1] = ln[1] * hy
+                                    depth = BALL_R - oy
+                                } else {
+                                    ln[2] = if local[2] >= 0.0 { 1.0 } else { -1.0 }
+                                    lc[2] = ln[2] * hz
+                                    depth = BALL_R - oz
+                                }
+                            } else {
+                                let ddx = local[0] - lc[0]
+                                let ddy = local[1] - lc[1]
+                                let ddz = local[2] - lc[2]
+                                let dist = sqrtf(ddx * ddx + ddy * ddy + ddz * ddz)
+                                if dist < BALL_R {
+                                    // Face snap: one axis clearly
+                                    // dominant => treat as face
+                                    // contact, not a corner pocket.
+                                    let snap_axis: u64 = 3
+                                    if ox > 0.0 && ox > oy + 0.07 && ox > oz + 0.07 {
+                                        snap_axis = 0
+                                    } else if oy > 0.0 && oy > ox + 0.07 && oy > oz + 0.07 {
+                                        snap_axis = 1
+                                    } else if oz > 0.0 && oz > ox + 0.07 && oz > oy + 0.07 {
+                                        snap_axis = 2
+                                    }
+                                    if snap_axis == 0 {
+                                        ln[0] = if local[0] >= 0.0 { 1.0 } else { -1.0 }
+                                        lc[0] = ln[0] * hx
+                                        lc[1] = local[1]
+                                        lc[2] = local[2]
+                                        depth = BALL_R - ox
+                                    } else if snap_axis == 1 {
+                                        ln[1] = if local[1] >= 0.0 { 1.0 } else { -1.0 }
+                                        lc[0] = local[0]
+                                        lc[1] = ln[1] * hy
+                                        lc[2] = local[2]
+                                        depth = BALL_R - oy
+                                    } else if snap_axis == 2 {
+                                        ln[2] = if local[2] >= 0.0 { 1.0 } else { -1.0 }
+                                        lc[0] = local[0]
+                                        lc[1] = local[1]
+                                        lc[2] = ln[2] * hz
+                                        depth = BALL_R - oz
+                                    } else {
+                                        ln[0] = ddx / dist
+                                        ln[1] = ddy / dist
+                                        ln[2] = ddz / dist
+                                        depth = BALL_R - dist
+                                    }
+                                }
+                            }
+                            if depth > 0.0 {
+                                let wn: [f32; 3] = [0.0, 0.0, 0.0]
+                                quat_rotate(qx, qy, qz, qw, ln[0], ln[1], ln[2], mut wn)
+                                let nx = wn[0]
+                                let ny = wn[1]
+                                let nz = wn[2]
+                                let closest: [f32; 3] = [0.0, 0.0, 0.0]
+                                quat_rotate(qx, qy, qz, qw, lc[0], lc[1], lc[2], mut closest)
+                                let px = s.bodies[o + 0] + closest[0]
+                                let py = s.bodies[o + 1] + closest[1]
+                                let pz = s.bodies[o + 2] + closest[2]
+                                // Deep overlap wakes the body (0019):
+                                // a ball embedded in a seam pocket
+                                // among SLEEPING bricks slow-sank for
+                                // seconds because nothing woke them
+                                // and positional correction teleported
+                                // sleeping bodies. Sleeping bodies are
+                                // immovable for correction/impulse
+                                // (inv_body=0): the ball pops out.
+                                if depth > 0.06 {
+                                    wake(mut s, i)
+                                }
+                                let inv_body = if s.bodies[o + 27] > 0.0 { 0.0 } else { 1.0 / s.bodies[o + 14] }
                                 let inv_ball = 1.0 / clampf(s.balls[bo + 9], 4.0, 60.0)
-                                let corr = clampf(depth - 0.003, 0.0, 0.4) * 0.8 / (inv_body + inv_ball)
+                                // Positional correction once per
+                                // substep (0019): repeating it every
+                                // solver iteration teleported the
+                                // ball against gravity each pass.
+                                // Slow + deeply embedded: full
+                                // correction so the ball pops out of
+                                // the seam pocket instead of hanging
+                                // in the wall (0019).
+                                let ball_sp2 = s.balls[bo + 3] * s.balls[bo + 3] + s.balls[bo + 4] * s.balls[bo + 4] + s.balls[bo + 5] * s.balls[bo + 5]
+                                let corr = if iter == 0 && ball_sp2 < 4.0 && depth > 0.10 {
+                                    clampf(depth - 0.003, 0.0, 0.65) / (inv_body + inv_ball)
+                                } else if iter == 0 {
+                                    clampf(depth - 0.003, 0.0, 0.4) * 0.8 / (inv_body + inv_ball)
+                                } else { 0.0 }
                                 s.balls[bo + 0] += nx * corr * inv_ball
                                 s.balls[bo + 1] += ny * corr * inv_ball
                                 s.balls[bo + 2] += nz * corr * inv_ball
@@ -1280,13 +1457,65 @@ fn step_physics(mut s: State, dt: f32) {
                                 let rvz = s.balls[bo + 5] - vb[2]
                                 let vn = rvx * nx + rvy * ny + rvz * nz
                                 if vn < 0.0 {
-                                    let kn = inv_ball + inv_body + angular_term(mut s, i, px, py, pz, nx, ny, nz)
-                                    let jimp = -1.22 * vn / kn
+                                    // Effective mass always includes the
+                                    // body (0019 fix): with inv_body=0
+                                    // for sleeping bodies, kn collapsed
+                                    // to inv_ball and the ball fully
+                                    // rebounded off sleeping walls —
+                                    // scan destruction halved.
+                                    let kn = inv_ball + 1.0 / s.bodies[o + 14] + angular_term(mut s, i, px, py, pz, nx, ny, nz)
+                                    // Restitution only on hard impacts
+                                    // (0019): micro-contacts are
+                                    // inelastic, so a resting ball is
+                                    // not bounced back into the wall
+                                    // every substep.
+                                    let rest_factor = if vn < -3.0 { 1.22 } else { 1.0 }
+                                    let jimp = -rest_factor * vn / kn
                                     s.balls[bo + 3] += nx * jimp * inv_ball
                                     s.balls[bo + 4] += ny * jimp * inv_ball
                                     s.balls[bo + 5] += nz * jimp * inv_ball
-                                    wake(mut s, i)
+                                    if vn < -1.2 || depth > 0.20 {
+                                        wake(mut s, i)
+                                    }
                                     apply_impulse(mut s, i, px, py, pz, -nx * jimp, -ny * jimp, -nz * jimp)
+                                    // Tangential friction (0019): the
+                                    // ball previously slid frictionlessly
+                                    // along faces and seams. Coulomb cap
+                                    // mu*jimp against relative tangential
+                                    // velocity at the contact point.
+                                    let vb2: [f32; 3] = [0.0, 0.0, 0.0]
+                                    point_vel(mut s, i, px, py, pz, mut vb2)
+                                    let rvn = (s.balls[bo + 3] - vb2[0]) * nx + (s.balls[bo + 4] - vb2[1]) * ny + (s.balls[bo + 5] - vb2[2]) * nz
+                                    let tx = (s.balls[bo + 3] - vb2[0]) - rvn * nx
+                                    let ty = (s.balls[bo + 4] - vb2[1]) - rvn * ny
+                                    let tz = (s.balls[bo + 5] - vb2[2]) - rvn * nz
+                                    // Slow contacts only, once per
+                                    // substep, tangential effective
+                                    // mass (0019 tuning): friction on
+                                    // hard impacts cut Citadel scan
+                                    // destruction 23.7% -> 15.9%; the
+                                    // freeze fix only needs friction
+                                    // when the ball is settling.
+                                    let kn_t = inv_ball + inv_body
+                                    let jt_x = if iter == 0 { -tx / kn_t } else { 0.0 }
+                                    let jt_y = if iter == 0 { -ty / kn_t } else { 0.0 }
+                                    let jt_z = if iter == 0 { -tz / kn_t } else { 0.0 }
+                                    let jt_len = sqrtf(jt_x * jt_x + jt_y * jt_y + jt_z * jt_z)
+                                    // Friction only on upward-facing
+                                    // contacts: wall-face friction was
+                                    // holding slow balls hanging in
+                                    // seam pockets (0019).
+                                    let jt_max = if vn < -3.0 || ny < 0.3 { 0.0 } else { 0.45 * jimp }
+                                    if jt_len > jt_max && jt_len > 0.0001 {
+                                        let scale = jt_max / jt_len
+                                        jt_x *= scale
+                                        jt_y *= scale
+                                        jt_z *= scale
+                                    }
+                                    s.balls[bo + 3] += jt_x * inv_ball
+                                    s.balls[bo + 4] += jt_y * inv_ball
+                                    s.balls[bo + 5] += jt_z * inv_ball
+                                    apply_impulse(mut s, i, px, py, pz, -jt_x, -jt_y, -jt_z)
                                     if iter == 0 {
                                         if vn < -7.0 {
                                             s.header[8] = clampf(s.header[8] + clampf(-vn / 90.0, 0.0, 0.22), 0.0, 0.5)

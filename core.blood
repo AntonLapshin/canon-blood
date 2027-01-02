@@ -11,7 +11,7 @@ namespace canon_blood
 pub const MAX_BODIES: u64 = 768
 pub const BODY_STRIDE: u64 = 36
 pub const MAX_BALLS: u64 = 128
-pub const BALL_STRIDE: u64 = 12
+pub const BALL_STRIDE: u64 = 16
 pub const MAX_PARTICLES: u64 = 16384
 pub const PARTICLE_STRIDE: u64 = 13
 pub const MAX_INSTANCES: u64 = 4096
@@ -142,6 +142,8 @@ pub const MAT_DOOR: f32 = 21.0
 pub const MAT_CONTAINER: f32 = 22.0 // corrugated shipping container (0017)
 pub const MAT_MODEL: f32 = 23.0 // imported model: vertex colours x instance tint (0018)
 pub const MAT_CLOUD: f32 = 24.0 // cloud model: instance colour only, soft alpha (0018)
+pub const MAT_BALL: f32 = 25.0 // smooth iron cannonball, equator band (0019)
+pub const MAT_HORIZON: f32 = 26.0 // distant hazy landform/skyline silhouette (0019)
 
 // ------------------------------------------------------------------
 // ABI structs
@@ -156,8 +158,10 @@ pub const MAT_CLOUD: f32 = 24.0 // cloud model: instance colour only, soft alpha
 //   fuse flash half_extents3 inv_inertia_local3 sleep_timer sleeping
 //   origin3 destroyed drown_timer drown_alpha reserved reserved
 //   (0018: drown_timer>0 = sinking in water, counts down to clear)
-// balls[i*12]:  pos3 vel3 alive age type mass drown_timer reserved (128 pool,
-// oldest recycled when full — rapid fire never blocks, 0014)
+// balls[i*16]:  pos3 vel3 alive age type mass drown_timer quat4 rest_timer
+//   (0019: orientation is integrated from rolling velocity, so a
+//   resting ball stops spinning; rest_timer tracks supported rest;
+//   128 pool, oldest recycled when full — rapid fire never blocks)
 // particles[i*13]: pos3 vel3 life max_life size r g b alpha
 //   (signed alpha: negative = buoyant smoke, packet alpha = |alpha|)
 // rings[i*6]: pos3 radius alpha kind(0 shock,1 splash)
@@ -165,7 +169,7 @@ pub const MAT_CLOUD: f32 = 24.0 // cloud model: instance colour only, soft alpha
 pub struct State {
     pub header: [f32; 32]
     pub bodies: [f32; 27648]
-    pub balls: [f32; 1536]
+    pub balls: [f32; 2048]
     pub particles: [f32; 212992]
     pub rings: [f32; 48]
     pub axes: [f32; 6912]
@@ -192,7 +196,7 @@ pub struct Packet {
 
 @export("cb_state_size")
 pub fn cb_state_size() -> u32 {
-    1193280
+    1195328
 }
 
 @export("cb_packet_size")

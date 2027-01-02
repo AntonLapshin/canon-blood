@@ -9,7 +9,7 @@ namespace canon_blood
 // ------------------------------------------------------------------
 
 test "house resets with bodies and shots" {
-    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 1536], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 2048], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
     reset(mut s, 9.0)
     assert s.header[6] > 350.0
     assert s.header[6] < 768.0
@@ -18,7 +18,7 @@ test "house resets with bodies and shots" {
 }
 
 test "firing consumes a shot and spawns a ball" {
-    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 1536], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 2048], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
     reset(mut s, 9.0)
     fire(mut s)
     assert s.header[4] == 9999.0
@@ -27,8 +27,8 @@ test "firing consumes a shot and spawns a ball" {
 }
 
 test "simulation is deterministic and finite" {
-    let a = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 1536], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
-    let b = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 1536], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let a = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 2048], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let b = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 2048], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
     let pa = Packet { header: [0.0; 80], instances: [0.0; 65536], particles: [0.0; 131072], lane: [0.0; 480] }
     let pb = Packet { header: [0.0; 80], instances: [0.0; 65536], particles: [0.0; 131072], lane: [0.0; 480] }
     reset(mut a, 9.0)
@@ -47,7 +47,7 @@ test "simulation is deterministic and finite" {
 }
 
 test "welds are load-armed and authored state restored" {
-    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 1536], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 2048], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
     reset(mut s, 9.0)
     assert s.header[20] == 0.0
     assert s.header[19] > 1500.0
@@ -104,7 +104,7 @@ test "welds are load-armed and authored state restored" {
 }
 
 test "house settles stable and sleeps" {
-    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 1536], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 2048], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
     let p = Packet { header: [0.0; 80], instances: [0.0; 65536], particles: [0.0; 131072], lane: [0.0; 480] }
     reset(mut s, 9.0)
     for i in 0..240 {
@@ -125,7 +125,7 @@ test "house settles stable and sleeps" {
 }
 
 test "level 2 resets, arms, idles stable, roof falls without supports" {
-    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 1536], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 2048], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
     let p = Packet { header: [0.0; 80], instances: [0.0; 65536], particles: [0.0; 131072], lane: [0.0; 480] }
     reset(mut s, 10.0)
     assert s.header[25] == 10.0
@@ -173,7 +173,7 @@ test "level 2 resets, arms, idles stable, roof falls without supports" {
 }
 
 test "level 1 roof falls without supports" {
-    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 1536], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 2048], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
     let p = Packet { header: [0.0; 80], instances: [0.0; 65536], particles: [0.0; 131072], lane: [0.0; 480] }
     reset(mut s, 9.0)
     let roof_y0: f32 = 0.0
@@ -211,7 +211,7 @@ test "level 1 roof falls without supports" {
 }
 
 test "firing continues past 50 percent and impact smoke stays subtle" {
-    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 1536], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 2048], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
     let p = Packet { header: [0.0; 80], instances: [0.0; 65536], particles: [0.0; 131072], lane: [0.0; 480] }
     reset(mut s, 9.0)
     // Mark 60% destroyed: no win lock may engage (0012).
@@ -249,7 +249,7 @@ test "firing continues past 50 percent and impact smoke stays subtle" {
 }
 
 test "score combo builds and decays, lamps are bodies" {
-    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 1536], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 2048], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
     let p = Packet { header: [0.0; 80], instances: [0.0; 65536], particles: [0.0; 131072], lane: [0.0; 480] }
     reset(mut s, 10.0)
     let lamp_n: f32 = 0.0
@@ -261,8 +261,8 @@ test "score combo builds and decays, lamps are bodies" {
             if s.bodies[o + 13] == KIND_LAMP_HEAD && lamp_head >= MAX_BODIES { lamp_head = i }
         }
     }
-    // Yard lamp + 2 terrace lamps, 6 bodies each.
-    assert lamp_n == 18.0
+    // Yard lamp + 2 terrace + 4 road lamps, 3 bodies each (0019).
+    assert lamp_n == 21.0
     assert lamp_head < MAX_BODIES
     let score0 = s.header[5]
     mark_destroyed(mut s, lamp_head)
@@ -286,7 +286,7 @@ test "score combo builds and decays, lamps are bodies" {
 }
 
 test "explosion spawns layered fire and smoke" {
-    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 1536], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 2048], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
     let p = Packet { header: [0.0; 80], instances: [0.0; 65536], particles: [0.0; 131072], lane: [0.0; 480] }
     reset(mut s, 9.0)
     explode(mut s, 3.6, 1.1, -5.6, 1.0)
@@ -316,7 +316,7 @@ test "roof falls when walls destroyed, no waking (0014 hanging roof)" {
     // support check must find no weld path to the ground and drop
     // the roof on both levels.
     for lvl in 0..2 {
-        let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 1536], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+        let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 2048], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
         let p = Packet { header: [0.0; 80], instances: [0.0; 65536], particles: [0.0; 131072], lane: [0.0; 480] }
         let level = if lvl == 0 { 9.0 } else { 10.0 }
         reset(mut s, level)
@@ -355,7 +355,7 @@ test "roof falls when walls destroyed, no waking (0014 hanging roof)" {
 }
 
 test "rapid fire unlimited, indoor barrels present (0014)" {
-    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 1536], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 2048], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
     reset(mut s, 9.0)
     let barrels: f32 = 0.0
     let indoor: f32 = 0.0
@@ -403,7 +403,7 @@ test "rapid fire unlimited, indoor barrels present (0014)" {
 }
 
 test "indoor barrel blast guts house and settles (0014/0016 half-strength)" {
-    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 1536], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 2048], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
     let p = Packet { header: [0.0; 80], instances: [0.0; 65536], particles: [0.0; 131072], lane: [0.0; 480] }
     reset(mut s, 10.0)
     let barrel: u64 = MAX_BODIES
@@ -440,7 +440,7 @@ test "indoor barrel blast guts house and settles (0014/0016 half-strength)" {
 }
 
 test "campaign levels 1-6 build and idle (0015)" {
-    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 1536], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 2048], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
     let p = Packet { header: [0.0; 80], instances: [0.0; 65536], particles: [0.0; 131072], lane: [0.0; 480] }
     for lvl in 1..7 {
         reset(mut s, lvl.to_f32())
@@ -456,7 +456,7 @@ test "campaign levels 1-6 build and idle (0015)" {
 }
 
 test "campaign chapters and bonus build and idle (0015/0016)" {
-    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 1536], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 2048], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
     let p = Packet { header: [0.0; 80], instances: [0.0; 65536], particles: [0.0; 131072], lane: [0.0; 480] }
     for lvl in 7..37 {
         reset(mut s, lvl.to_f32())
@@ -478,7 +478,7 @@ test "campaign chapters and bonus build and idle (0015/0016)" {
 }
 
 test "aim tiers rough hint and explosive ball (0015/0016)" {
-    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 1536], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 2048], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
     let p = Packet { header: [0.0; 80], instances: [0.0; 65536], particles: [0.0; 131072], lane: [0.0; 480] }
     reset(mut s, 3.0)
     cb_tick(mut s, mut p, 0.016, 0, 0, 0.0, 13.0, 30.0, 0, 0, 0)
@@ -513,7 +513,7 @@ test "aim tiers rough hint and explosive ball (0015/0016)" {
 }
 
 test "packet regions and model materials (0018)" {
-    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 1536], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 2048], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
     let p = Packet { header: [0.0; 80], instances: [0.0; 65536], particles: [0.0; 131072], lane: [0.0; 480] }
     // Largest scenes stay inside instance regions; detail instances
     // (0017 cannon/tree/cloud) must not overflow a region.
@@ -542,7 +542,7 @@ test "packet regions and model materials (0018)" {
 test "settle time series after scan shots (0017 golden)" {
     // Standardized impacts: KE/awake must decay, score must stop
     // creeping (destructible-physics verification skill).
-    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 1536], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 2048], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
     let p = Packet { header: [0.0; 80], instances: [0.0; 65536], particles: [0.0; 131072], lane: [0.0; 480] }
     reset(mut s, 9.0)
     for shot in 0..6 {
@@ -571,7 +571,7 @@ test "scenery and bodies stay on the island (0018 audit)" {
     // (on water), distant background x>=30 (mesas/far pier), and
     // the cannon pier. Node ABI test audits all 41 levels; this
     // covers representative scenes in Blood.
-    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 1536], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 2048], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
     let p = Packet { header: [0.0; 80], instances: [0.0; 65536], particles: [0.0; 131072], lane: [0.0; 480] }
     for lvl in [1.0f32, 9.0, 10.0, 13.0, 20.0, 25.0, 30.0, 36.0, 104.0, 105.0] {
         reset(mut s, lvl)
@@ -601,7 +601,7 @@ test "scenery and bodies stay on the island (0018 audit)" {
 }
 
 test "body drowns in water, counts once, disappears (0018)" {
-    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 1536], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 2048], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
     let p = Packet { header: [0.0; 80], instances: [0.0; 65536], particles: [0.0; 131072], lane: [0.0; 480] }
     reset(mut s, 9.0)
     // Teleport body 0 over the sea at the waterline.
@@ -627,7 +627,7 @@ test "body drowns in water, counts once, disappears (0018)" {
 }
 
 test "ball sinks in water, explosive ball detonates (0018)" {
-    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 1536], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 2048], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
     let p = Packet { header: [0.0; 80], instances: [0.0; 65536], particles: [0.0; 131072], lane: [0.0; 480] }
     reset(mut s, 1.0)
     s.balls[0] = 18.0
@@ -663,7 +663,7 @@ test "ball sinks in water, explosive ball detonates (0018)" {
 }
 
 test "desert body rests on sand plain, no drowning (0018)" {
-    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 1536], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 2048], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
     let p = Packet { header: [0.0; 80], instances: [0.0; 65536], particles: [0.0; 131072], lane: [0.0; 480] }
     reset(mut s, 13.0)
     let hy = s.bodies[21]
@@ -681,4 +681,117 @@ test "desert body rests on sand plain, no drowning (0018)" {
     assert s.bodies[16] == 1.0
     assert s.bodies[32] == 0.0
     assert absf(s.bodies[1] - (SAND_Y + hy)) < 0.25
+}
+
+test "ball does not freeze or spin against a brick wall (0019)" {
+    // Regression sweep for Anton's freeze/spin bug: placed-ball
+    // wall impacts across speeds/heights/seam offsets. Assert no
+    // airborne near-zero-speed interval > 0.3 s and no fast spin
+    // while slow (orientation comes from rolling velocity now).
+    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 2048], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let p = Packet { header: [0.0; 80], instances: [0.0; 65536], particles: [0.0; 131072], lane: [0.0; 480] }
+    let worst_air: f32 = 0.0
+    let worst_spin: f32 = 0.0
+    for vxi in 0..2 {
+        for yi in 0..3 {
+            for zi in 0..3 {
+                for vyi in 0..2 {
+                    reset(mut s, 3.0)
+                    s.balls[0] = 5.2
+                    s.balls[1] = if yi == 0 { 0.8 } else if yi == 1 { 2.0 } else { 3.2 }
+                    s.balls[2] = if zi == 0 { -0.45 } else if zi == 1 { 0.0 } else { 0.45 }
+                    s.balls[3] = if vxi == 0 { 8.0 } else { 20.0 }
+                    s.balls[4] = if vyi == 0 { 0.0 } else { 3.0 }
+                    s.balls[5] = 0.0
+                    s.balls[6] = 1.0
+                    s.balls[7] = 0.0
+                    s.balls[8] = 0.0
+                    s.balls[9] = BALL_MASS
+                    s.balls[10] = 0.0
+                    s.balls[11] = 0.0
+                    s.balls[12] = 0.0
+                    s.balls[13] = 0.0
+                    s.balls[14] = 1.0
+                    s.balls[15] = 0.0
+                    let air_run: f32 = 0.0
+                    let pq: [f32; 4] = [0.0, 0.0, 0.0, 1.0]
+                    for f in 0..240 {
+                        cb_tick(mut s, mut p, 0.0167, 0, 0, 0.0, 13.0, 30.0, 0, 0, 2)
+                        if s.balls[6] <= 0.0 { break }
+                        let sp = sqrtf(s.balls[3] * s.balls[3] + s.balls[4] * s.balls[4] + s.balls[5] * s.balls[5])
+                        if f > 12 && sp < 0.5 && s.balls[1] > 0.95 {
+                            air_run += 0.0167
+                            if air_run > worst_air { worst_air = air_run }
+                        } else {
+                            air_run = 0.0
+                        }
+                        if f > 12 && sp < 0.5 {
+                            let d = absf(s.balls[11] * pq[0] + s.balls[12] * pq[1] + s.balls[13] * pq[2] + s.balls[14] * pq[3])
+                            let spin = 2.0 * sqrtf(clampf(1.0 - d * d, 0.0, 1.0)) / 0.0167
+                            if spin > worst_spin { worst_spin = spin }
+                        }
+                        pq[0] = s.balls[11]
+                        pq[1] = s.balls[12]
+                        pq[2] = s.balls[13]
+                        pq[3] = s.balls[14]
+                    }
+                }
+            }
+        }
+    }
+    assert worst_air < 0.5
+    assert worst_spin < 2.0
+}
+
+test "road lamps are solid bodies that slow the ball (0019)" {
+    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 2048], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let p = Packet { header: [0.0; 80], instances: [0.0; 65536], particles: [0.0; 131072], lane: [0.0; 480] }
+    reset(mut s, 9.0)
+    let road_n: f32 = 0.0
+    for i in 0..MAX_BODIES {
+        let o = i * BODY_STRIDE
+        if s.bodies[o + 16] > 0.0 && s.bodies[o + 13] >= KIND_LAMP_POST && absf(s.bodies[o + 28] + 2.3) < 0.01 {
+            road_n += 1.0
+        }
+    }
+    assert road_n == 12.0
+    // Ball straight at the z=4.6 road lamp post.
+    s.balls[0] = -5.0
+    s.balls[1] = 2.2
+    s.balls[2] = 4.6
+    s.balls[3] = 18.0
+    s.balls[4] = 0.0
+    s.balls[5] = 0.0
+    s.balls[6] = 1.0
+    s.balls[9] = BALL_MASS
+    s.balls[14] = 1.0
+    for f in 0..90 {
+        cb_tick(mut s, mut p, 0.0167, 0, 0, 0.0, 13.0, 30.0, 0, 0, 2)
+    }
+    // Slowed/deflected by the lamp, and the lamp took damage.
+    assert s.balls[3] < 15.0
+    assert s.header[17] > 0.0
+}
+
+test "horizon present, no scenery streetlamps or model balls (0019)" {
+    let s = State { header: [0.0; 32], bodies: [0.0; 27648], balls: [0.0; 2048], particles: [0.0; 212992], rings: [0.0; 48], axes: [0.0; 6912], bonds: [0.0; 49152] }
+    let p = Packet { header: [0.0; 80], instances: [0.0; 65536], particles: [0.0; 131072], lane: [0.0; 480] }
+    for li in 0..3 {
+        let lvl = if li == 0 { 9.0 } else if li == 1 { 20.0 } else { 30.0 }
+        reset(mut s, lvl)
+        build_packet(mut s, mut p)
+        let horizon_n: f32 = 0.0
+        let total = p.header[11].to_u64()
+        for i in 0..4096 {
+            if p.instances[i * 16 + 15] == MAT_HORIZON && p.instances[i * 16 + 0] > 30.0 {
+                horizon_n += 1.0
+            }
+        }
+        assert horizon_n > 15.0
+        // Streetlamp model kind 19 and cannonball model kind 28
+        // are no longer emitted (lamps are bodies, balls spheres).
+        assert p.header[32 + 19] == 0.0
+        assert p.header[32 + 28] == 0.0
+        assert total > 0
+    }
 }

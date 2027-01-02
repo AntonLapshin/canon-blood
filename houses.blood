@@ -259,6 +259,7 @@ fn build_level1(mut s: State) -> u64 {
     // were scenery instances in build_packet).
     n = build_lamp(mut s, n, -13.2, -4.3, 0.22, 3.1)
     n = build_lamp(mut s, n, -13.2, 4.3, 0.22, 3.1)
+    n = build_road_lamps(mut s, n)
     n
 }
 
@@ -645,5 +646,6 @@ fn build_level2(mut s: State) -> u64 {
     n = build_lamp(mut s, n, 2.7, 4.7, 0.22, 3.7)
     n = build_lamp(mut s, n, -13.2, -4.3, 0.22, 3.1)
     n = build_lamp(mut s, n, -13.2, 4.3, 0.22, 3.1)
+    n = build_road_lamps(mut s, n)
     n
 }

@@ -39,7 +39,10 @@ export function boxGeometry() {
   }
   return { pos, nor, idx };
 }
-export function sphereGeometry(seg = 28, rings = 20) {
+// 0019: 48x32 smooth sphere (3072 tris) — the cannonball is
+// the hero object and read as low-poly at 28x20 / as the
+// 48-tri imported model. Few sphere instances per frame.
+export function sphereGeometry(seg = 48, rings = 32) {
   const pos = [], nor = [], idx = [];
   for (let r = 0; r <= rings; r++) {
     const phi = (r / rings) * Math.PI;

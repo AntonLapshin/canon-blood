@@ -28,7 +28,7 @@ pub fn reset(mut s: State, level: f32) {
     for i in 0..27648 {
         s.bodies[i] = 0.0
     }
-    for i in 0..1536 {
+    for i in 0..2048 {
         s.balls[i] = 0.0
     }
     for i in 0..48 {
@@ -69,7 +69,13 @@ pub fn reset(mut s: State, level: f32) {
             // Barrels are free-standing (0014): welding a propane tank
             // to the wall made indoor barrels part of the structure.
             let barrel_pair = s.bodies[oi + 13] == KIND_BARREL || s.bodies[oj + 13] == KIND_BARREL
-            if !trim_pair && !barrel_pair && d2 < reach * reach && d2 > 0.0001 {
+            // Lamp parts (0019): one tall post body, so post/head
+            // centres sit beyond the generic reach; weld same-lamp
+            // parts (same x/z column) explicitly.
+            let lamp_i = s.bodies[oi + 13] >= KIND_LAMP_POST && s.bodies[oi + 13] <= KIND_LAMP_CAP
+            let lamp_j = s.bodies[oj + 13] >= KIND_LAMP_POST && s.bodies[oj + 13] <= KIND_LAMP_CAP
+            let lamp_pair = lamp_i && lamp_j && dx * dx + dz * dz < 0.01 && dy * dy < 7.0
+            if !trim_pair && !barrel_pair && (d2 < reach * reach || lamp_pair) && d2 > 0.0001 {
                 let bo = nb * BOND_STRIDE
                 let min_y = if s.bodies[oi + 1] < s.bodies[oj + 1] { s.bodies[oi + 1] } else { s.bodies[oj + 1] }
                 let wk = weld_kind_for(s.bodies[oi + 13], s.bodies[oj + 13], min_y)
