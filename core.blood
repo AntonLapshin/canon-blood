@@ -9,12 +9,12 @@ namespace canon_blood
 // ------------------------------------------------------------------
 
 pub const MAX_BODIES: u64 = 768
-pub const BODY_STRIDE: u64 = 32
+pub const BODY_STRIDE: u64 = 36
 pub const MAX_BALLS: u64 = 128
-pub const BALL_STRIDE: u64 = 10
+pub const BALL_STRIDE: u64 = 12
 pub const MAX_PARTICLES: u64 = 16384
 pub const PARTICLE_STRIDE: u64 = 13
-pub const MAX_INSTANCES: u64 = 3072
+pub const MAX_INSTANCES: u64 = 4096
 pub const INSTANCE_STRIDE: u64 = 16
 pub const LANE_POINTS: u64 = 160
 
@@ -26,6 +26,14 @@ pub const TABLE_TOP: f32 = 2.25
 pub const TABLE_HX: f32 = 4.5
 pub const TABLE_HZ: f32 = 3.5
 pub const SEA_Y: f32 = -2.72
+// Island ground ellipse RADII (0018). The visual island cylinder is
+// scale 31.0 x 21.5 with host radius 0.5, so radii are 15.5/10.75.
+// Before 0018 physics/scenery normalized by the diameters, making
+// the physics island twice the visual one: grass rendered over
+// water and bodies rested on invisible ground instead of drowning.
+pub const ISLAND_RX: f32 = 15.5
+pub const ISLAND_RZ: f32 = 10.75
+pub const SAND_Y: f32 = -1.82
 pub const BALL_R: f32 = 0.42
 pub const BALL_MASS: f32 = 13.0
 
@@ -74,6 +82,39 @@ pub const MESH_CYLINDER: f32 = 2.0
 pub const MESH_CONE: f32 = 3.0
 pub const MESH_PLANE: f32 = 4.0
 pub const MESH_RING: f32 = 5.0
+// Imported CC0 model meshes (0018, host/models.js order; kind =
+// 6 + index in tools/convert-models.mjs MANIFEST). See ASSETS.md.
+pub const MESH_MODEL_PALM: f32 = 6.0
+pub const MESH_MODEL_PINE: f32 = 7.0
+pub const MESH_MODEL_OAK: f32 = 8.0
+pub const MESH_MODEL_GRASS: f32 = 9.0
+pub const MESH_MODEL_BUSH: f32 = 10.0
+pub const MESH_MODEL_HEDGE: f32 = 11.0
+pub const MESH_MODEL_FLOWER: f32 = 12.0
+pub const MESH_MODEL_CACTUS: f32 = 13.0
+pub const MESH_MODEL_ROCK: f32 = 14.0
+pub const MESH_MODEL_BARREL: f32 = 15.0
+pub const MESH_MODEL_CRATE: f32 = 16.0
+pub const MESH_MODEL_CONTAINER: f32 = 17.0
+pub const MESH_MODEL_CAR: f32 = 18.0
+pub const MESH_MODEL_STREETLAMP: f32 = 19.0
+pub const MESH_MODEL_CRANE: f32 = 20.0
+pub const MESH_MODEL_TANK: f32 = 21.0
+pub const MESH_MODEL_SILO: f32 = 22.0
+pub const MESH_MODEL_SIGNPOST: f32 = 23.0
+pub const MESH_MODEL_FENCE: f32 = 24.0
+pub const MESH_MODEL_CONE: f32 = 25.0
+pub const MESH_MODEL_BOAT: f32 = 26.0
+pub const MESH_MODEL_CLOUD: f32 = 27.0
+pub const MESH_MODEL_CANNONBALL: f32 = 28.0
+pub const MESH_MODEL_PLANTER: f32 = 29.0
+pub const MESH_MODEL_PATHSTONES: f32 = 30.0
+pub const MESH_MODEL_LOG: f32 = 31.0
+pub const MESH_MODEL_STUMP: f32 = 32.0
+pub const MESH_MODEL_WATERTOWER: f32 = 33.0
+pub const MESH_MODEL_MUSHROOM: f32 = 34.0
+pub const MESH_MODEL_SIGN: f32 = 35.0
+pub const MESH_KINDS: u64 = 36
 
 // Material ids (instance[15], procedural shaders in the host)
 pub const MAT_PLAIN: f32 = 0.0
@@ -99,6 +140,8 @@ pub const MAT_MULCH: f32 = 19.0
 pub const MAT_MUNTIN: f32 = 20.0
 pub const MAT_DOOR: f32 = 21.0
 pub const MAT_CONTAINER: f32 = 22.0 // corrugated shipping container (0017)
+pub const MAT_MODEL: f32 = 23.0 // imported model: vertex colours x instance tint (0018)
+pub const MAT_CLOUD: f32 = 24.0 // cloud model: instance colour only, soft alpha (0018)
 
 // ------------------------------------------------------------------
 // ABI structs
@@ -109,10 +152,11 @@ pub const MAT_CONTAINER: f32 = 22.0 // corrugated shipping container (0017)
 //          particle_cursor, total_bodies, destroyed, npairs, nbonds,
 //          arming, gravity_scale, cache_valid, cached_nb,
 //          cached_level, level, reserved...]
-// bodies[i*28]: pos3 vel3 quat4 angvel3 kind mass radius alive cleared
-//   fuse flash half_extents3 inv_inertia_local3 sleep_timer restitution
-//   friction sleeping
-// balls[i*10]:  pos3 vel3 alive age type mass (128 pool,
+// bodies[i*36]: pos3 vel3 quat4 angvel3 kind mass radius alive cleared
+//   fuse flash half_extents3 inv_inertia_local3 sleep_timer sleeping
+//   origin3 destroyed drown_timer drown_alpha reserved reserved
+//   (0018: drown_timer>0 = sinking in water, counts down to clear)
+// balls[i*12]:  pos3 vel3 alive age type mass drown_timer reserved (128 pool,
 // oldest recycled when full — rapid fire never blocks, 0014)
 // particles[i*13]: pos3 vel3 life max_life size r g b alpha
 //   (signed alpha: negative = buoyant smoke, packet alpha = |alpha|)
@@ -120,8 +164,8 @@ pub const MAT_CONTAINER: f32 = 22.0 // corrugated shipping container (0017)
 @repr(C) @derive(Copy)
 pub struct State {
     pub header: [f32; 32]
-    pub bodies: [f32; 24576]
-    pub balls: [f32; 1280]
+    pub bodies: [f32; 27648]
+    pub balls: [f32; 1536]
     pub particles: [f32; 212992]
     pub rings: [f32; 48]
     pub axes: [f32; 6912]
@@ -129,29 +173,31 @@ pub struct State {
 }
 
 // header: [cam_pos3, cam_target3, fov, time, shots, score, remaining,
-//          inst_count, part_count, lane_count, reserved, reserved, shake,
-//          mesh counts[6] at 17..23, reserved...]
+//          inst_count, part_count, lane_count, combo_mult, combo_count,
+//          shake, mesh counts[6] legacy at 17..23, total_bodies,
+//          destroyed, level, combo_window, balls_alive, reserved,
+//          aim_tier, destroyed_pct, mesh counts[36] at 32..68, ...]
 // instances[i*16]: pos3 scale3 quat4 rgba4 mesh_kind material_id
-//   (grouped by mesh kind in regions box1536/sphere512/cyl512/
-//    cone256/plane128/ring128; counts in header[17..23], level [25])
+//   (grouped by mesh kind in fixed regions, see emit_instance;
+//    counts in header[32..68], level [25])
 // particles[i*8]: pos3 size rgba4
 // lane[i*3]: pos3
 @repr(C) @derive(Copy)
 pub struct Packet {
-    pub header: [f32; 32]
-    pub instances: [f32; 49152]
+    pub header: [f32; 80]
+    pub instances: [f32; 65536]
     pub particles: [f32; 131072]
     pub lane: [f32; 480]
 }
 
 @export("cb_state_size")
 pub fn cb_state_size() -> u32 {
-    1179968
+    1193280
 }
 
 @export("cb_packet_size")
 pub fn cb_packet_size() -> u32 {
-    722944
+    788672
 }
 
 // ------------------------------------------------------------------
@@ -252,7 +298,22 @@ fn add_body_rot(mut s: State, idx: u64, kind: f32, x: f32, y: f32, z: f32, mass:
     s.bodies[o + 29] = y
     s.bodies[o + 30] = z
     s.bodies[o + 31] = 0.0
+    s.bodies[o + 32] = 0.0
+    s.bodies[o + 33] = 1.0
+    s.bodies[o + 34] = 0.0
+    s.bodies[o + 35] = 0.0
 }
+
+// Island ground test (0018): normalized ellipse q <= 1 is land.
+fn island_q(x: f32, z: f32) -> f32 {
+    let ex = x / ISLAND_RX
+    let ez = z / ISLAND_RZ
+    ex * ex + ez * ez
+}
+fn on_island(x: f32, z: f32) -> bool { island_q(x, z) <= 1.0 }
+// Chapters 1 (Florida) and 3 (port) are surrounded by water;
+// chapter 2 is a desert sand plain (bodies rest on sand, no drown).
+fn chapter_has_water(level: f32) -> bool { chapter_of(level) != 1.0 }
 
 fn body_restitution(kind: f32) -> f32 {
     if kind == KIND_GLASS || kind == KIND_GLASS_GRID { 0.25 } else if kind == KIND_METAL || kind == KIND_GARAGE { 0.18 } else if kind == KIND_TILE || kind == KIND_TILE_GRAY { 0.2 } else if kind == KIND_FABRIC { 0.05 } else { 0.12 }

@@ -32,13 +32,14 @@ function tick(fire = 0, az = 0, el = 11, power = 30, levelReq = 0, ballType = 0,
   e.cb_tick(statePtr, packetPtr, DT, fire, 0, az, el, power, levelReq, ballType, aimTier);
   return performance.now() - t0;
 }
-function header() { return new Float32Array(e.memory.buffer, packetPtr, 32); }
+function header() { return new Float32Array(e.memory.buffer, packetPtr, 80); }
 function stateHeader() { return new Float32Array(e.memory.buffer, statePtr, 32); }
 function bodies() {
-  // State: header[32] then bodies[768*32]; stride 32:
+  // State: header[32] then bodies[768*36]; stride 36 (0018):
   // pos3 vel3 quat4 angvel3 kind mass radius alive cleared fuse
-  // flash half3 invInertia3 sleepTimer sleeping origin3 reserved
-  return new Float32Array(e.memory.buffer, statePtr + 128, 768 * 32);
+  // flash half3 invInertia3 sleepTimer sleeping origin3 destroyed
+  // drownTimer drownAlpha reserved reserved
+  return new Float32Array(e.memory.buffer, statePtr + 128, 768 * 36);
 }
 function metrics() {
   const h = header();
@@ -46,7 +47,7 @@ function metrics() {
   const total = Math.floor(h[23]);
   let ke = 0, awake = 0, maxSp = 0;
   for (let i = 0; i < total; i++) {
-    const o = i * 32;
+    const o = i * 36;
     if (b[o + 16] <= 0) continue;
     const sp2 = b[o + 3] ** 2 + b[o + 4] ** 2 + b[o + 5] ** 2;
     ke += 0.5 * b[o + 14] * sp2;
@@ -58,7 +59,7 @@ function metrics() {
     destroyed: Math.floor(h[24]), total, score: Math.floor(h[9]),
     instances: Math.floor(h[11]), particles: Math.floor(h[12]),
     ke: +ke.toFixed(2), awake, maxSp: +maxSp.toFixed(2),
-    meshCounts: [17, 18, 19, 20, 21, 22].map((i) => Math.floor(h[i])),
+    meshCounts: Array.from({ length: 36 }, (_, k) => Math.floor(h[32 + k])),
   };
 }
 const pctile = (xs, q) => xs.length ? xs.slice().sort((a, b) => a - b)[Math.min(xs.length - 1, Math.floor(q * xs.length))] : 0;

@@ -75,7 +75,7 @@ const lightVP = multiply(ortho(-46, 46, -46, 46, 5, 170),
 // Instance buffer: 4 regions x 128 instances x 16 floats (see main.blood)
 const instanceBuffer = gl.createBuffer();
 gl.bindBuffer(gl.ARRAY_BUFFER, instanceBuffer);
-gl.bufferData(gl.ARRAY_BUFFER, 3072 * 16 * 4, gl.DYNAMIC_DRAW);
+gl.bufferData(gl.ARRAY_BUFFER, 4096 * 16 * 4, gl.DYNAMIC_DRAW);
 const particleBuffer = gl.createBuffer();
 gl.bindBuffer(gl.ARRAY_BUFFER, particleBuffer);
 gl.bufferData(gl.ARRAY_BUFFER, 16384 * 8 * 4, gl.DYNAMIC_DRAW);
@@ -115,9 +115,9 @@ function multiply(a, b) {
 }
 
 
-// Instance regions must match emit_instance in main.blood:
-// box 1536, sphere 512, cylinder 512, cone 256, plane 128, ring 128.
-const REGION_BASE = [0, 1536, 2048, 2560, 2816, 2944];
+// Instance regions must match emit_instance in packet.blood
+// (0018: 6 procedural + 30 imported-model kinds, caps [1536, 256, 256, 128, 16, 32, 16, 32, 32, 256, 64, 32, 64, 32, 64, 128, 64, 128, 8, 32, 16, 32, 32, 32, 64, 64, 8, 32, 160, 32, 32, 32, 32, 8, 32, 32]).
+const REGION_BASE = [0, 1536, 1792, 2048, 2176, 2192, 2224, 2240, 2272, 2304, 2560, 2624, 2656, 2720, 2752, 2816, 2944, 3008, 3136, 3144, 3176, 3192, 3224, 3256, 3288, 3352, 3416, 3424, 3456, 3616, 3648, 3680, 3712, 3744, 3752, 3784];
 
 // ---------------------------------------------------------------- input/UI
 const $ = (id) => document.getElementById(id);
@@ -406,10 +406,10 @@ async function start() {
     e.cb_tick(statePtr, packetPtr, dt, fireQueued, restartQueued, aim.az, aim.el, aim.power, levelQueued, selectedBall, career.upgrades.aim);
     fireQueued = 0; restartQueued = 0; levelQueued = 0;
     const mem = e.memory.buffer;
-    const header = new Float32Array(mem, packetPtr, 32);
-    const instances = new Float32Array(mem, packetPtr + 128, 3072 * 16);
-    const particles = new Float32Array(mem, packetPtr + 128 + 49152 * 4, 16384 * 8);
-    const lane = new Float32Array(mem, packetPtr + 128 + 49152 * 4 + 131072 * 4, 160 * 3);
+    const header = new Float32Array(mem, packetPtr, 80);
+    const instances = new Float32Array(mem, packetPtr + 320, 4096 * 16);
+    const particles = new Float32Array(mem, packetPtr + 320 + 65536 * 4, 16384 * 8);
+    const lane = new Float32Array(mem, packetPtr + 320 + 65536 * 4 + 131072 * 4, 160 * 3);
     audioTick(header);
     const cam = [header[0], header[1], header[2]];
     const target = [header[3], header[4], header[5]];
@@ -430,7 +430,7 @@ async function start() {
     // Shadow pass
     gl.bindBuffer(gl.ARRAY_BUFFER, instanceBuffer);
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, instances);
-    const counts = [header[17], header[18], header[19], header[20], header[21], header[22]];
+    const counts = Array.from({ length: 36 }, (_, k) => header[32 + k]);
     gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFbo);
     gl.viewport(0, 0, SHADOW_SIZE, SHADOW_SIZE);
     gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
@@ -438,7 +438,8 @@ async function start() {
     gl.clear(gl.DEPTH_BUFFER_BIT);
     gl.useProgram(depthProg);
     gl.uniformMatrix4fv(U(depthProg, 'uLightVP'), false, lightVP);
-    for (let kind = 0; kind < 4; kind++) {
+    for (let kind = 0; kind < 36; kind++) {
+      if (kind === 4 || kind === 5 || kind === 27) continue; // plane/ring/cloud cast no shadow
       if (counts[kind] <= 0) continue;
       gl.bindVertexArray(meshes[kind].vao);
       gl.bindBuffer(gl.ARRAY_BUFFER, instanceBuffer);
@@ -448,7 +449,7 @@ async function start() {
         gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride, base + off);
         gl.vertexAttribDivisor(loc, 1);
       }
-      gl.drawElementsInstanced(gl.TRIANGLES, meshes[kind].count, gl.UNSIGNED_INT, 0, counts[kind]);
+      gl.drawElementsInstanced(gl.TRIANGLES, meshes[kind].count, meshes[kind].indexType, 0, counts[kind]);
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     resize();
@@ -463,7 +464,7 @@ async function start() {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, shadowTex);
     gl.uniform1i(U(meshProg, 'uShadowMap'), 0);
-    for (let kind = 0; kind < 6; kind++) {
+    for (let kind = 0; kind < 36; kind++) {
       if (counts[kind] <= 0) continue;
       gl.bindVertexArray(meshes[kind].vao);
       gl.bindBuffer(gl.ARRAY_BUFFER, instanceBuffer);
@@ -475,7 +476,7 @@ async function start() {
         gl.vertexAttribDivisor(loc, 1);
       }
       if (kind === 5) { gl.depthMask(false); gl.blendFunc(gl.SRC_ALPHA, gl.ONE); }
-      gl.drawElementsInstanced(gl.TRIANGLES, meshes[kind].count, gl.UNSIGNED_INT, 0, counts[kind]);
+      gl.drawElementsInstanced(gl.TRIANGLES, meshes[kind].count, meshes[kind].indexType, 0, counts[kind]);
       if (kind === 5) { gl.depthMask(true); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); }
     }
     gl.bindVertexArray(null);

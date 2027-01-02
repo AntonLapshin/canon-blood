@@ -8,7 +8,8 @@ purchasable explosive cannonballs, and a 36-contract career in
 three chapters (Florida island, desert frontier, industrial port). See [PLAN.md](PLAN.md),
 [CAREER.md](CAREER.md) for progression/economy design and balance;
 [DESTRUCTION-PLAN.md](DESTRUCTION-PLAN.md) covers the destruction-fidelity
-work borrowed from Patch's destruction demo.
+work borrowed from Patch's destruction demo. Imported CC0 model
+provenance is in [ASSETS.md](ASSETS.md).
 
 **▶ Play it: <https://antonlapshin.github.io/canon-blood/>**
 (deployed by GitHub Actions on every push to `main` — see
@@ -68,6 +69,16 @@ within 2.5 s (up to ×3), floating +points popups, best score per
 level kept in localStorage, milestone toasts at 25/50/75/90%.
 Lamp posts (terrace pair + Level 2 yard lamp) are destructible
 bodies — base, post segments, shattering lantern head, cap.
+Scenery fidelity (0018): 30 imported CC0 Kenney models (palms,
+pines, oaks, grass, flowers, bushes, hedges, cacti, rocks, car,
+street lamps, fences, crane, tank, silo, containers, boat, clouds
+and more; see ASSETS.md) rendered as instanced vertex-coloured
+meshes alongside the procedural chamfered blocks, which keep their
+look. All scenery is clamped onto the island (the physics island
+previously used diameters as radii, scattering grass over water),
+and pieces/balls that fall in the water now splash subtly, sink
+and disappear (desert pieces rest on the sand plain instead;
+explosive balls detonate on the surface).
 Propane explosions are layered and big: a growing spherical
 blast shell, fireball cooling orange → red → dark smoke, rising
 smoke column, ballistic sparks, debris, ground dust ring — and
@@ -96,7 +107,7 @@ Arch/Omarchy, `sudo apt install clang lld` on Debian/Ubuntu,
 ```sh
 curl -fsSL https://blood-lang.org/install.sh | sh
 export PATH="$HOME/.blood/bin:$PATH"
-blood test          # Blood unit/determinism tests (18)
+blood test          # Blood unit/determinism tests (22)
 ./tools/build.sh    # -> dist/ (canon_blood.wasm + host modules)
 node --test tests/career.test.mjs tests/abi.test.mjs  # economy/ABI
 node tools/sim.mjs --levels 9,12,24,36   # headless sim harness

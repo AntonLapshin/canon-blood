@@ -25,10 +25,10 @@ pub fn reset(mut s: State, level: f32) {
     s.header[9] = 123456789.0
     s.header[11] = 1.0
     s.header[21] = 1.0
-    for i in 0..24576 {
+    for i in 0..27648 {
         s.bodies[i] = 0.0
     }
-    for i in 0..1280 {
+    for i in 0..1536 {
         s.balls[i] = 0.0
     }
     for i in 0..48 {

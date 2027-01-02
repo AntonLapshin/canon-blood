@@ -329,16 +329,58 @@ fn sat_collide(mut s: State, a: u64, b: u64, mut out: [f32; 7]) -> bool {
     true
 }
 
-fn surface_y(x: f32, z: f32) -> f32 {
+// Ground height at (x,z), or -999 over water (0018 island fix:
+// radii, not diameters). Desert chapter: the sand plain beyond
+// the raised island is real ground at SAND_Y — bodies rest there
+// instead of falling through / drowning.
+fn surface_y(level: f32, x: f32, z: f32) -> f32 {
     if x > 3.6 && x < 13.0 && absf(z) < 6.0 {
         0.35
     } else if x > -3.5 && x <= 3.6 && z > -5.2 && z < -1.6 {
         0.28
+    } else if on_island(x, z) {
+        0.22
+    } else if chapter_of(level) > 0.5 && chapter_of(level) < 1.5 {
+        SAND_Y
     } else {
-        let ex = x / 31.0
-        let ez = z / 21.5
-        if ex * ex + ez * ez < 1.0 { 0.22 } else { -999.0 }
+        -999.0
     }
+}
+
+// Break every weld touching a body and wake the neighbours
+// (drowning, 0018): a sinking piece must not anchor its cluster.
+fn break_welds_of(mut s: State, idx: u64) {
+    let nb = s.header[19].to_u64()
+    for bi in 0..nb {
+        let bo = bi * BOND_STRIDE
+        if s.bonds[bo + 6] > 0.0 {
+            let a = s.bonds[bo + 0].to_u64()
+            let b = s.bonds[bo + 1].to_u64()
+            if a == idx || b == idx {
+                s.bonds[bo + 6] = 0.0
+                if a != idx { wake(mut s, a) }
+                if b != idx { wake(mut s, b) }
+            }
+        }
+    }
+}
+
+// Start drowning (0018): subtle splash, score/destroyed credited
+// once here, welds cut, then the body sinks and fades over
+// ~1.5 s (integrate loop) before clear_body removes it.
+fn start_drowning(mut s: State, idx: u64) {
+    let o = idx * BODY_STRIDE
+    if s.bodies[o + 16] <= 0.0 || s.bodies[o + 32] > 0.0 {
+        return
+    }
+    s.bodies[o + 32] = 1.5
+    s.bodies[o + 33] = 1.0
+    s.bodies[o + 27] = 0.0
+    s.bodies[o + 18] = 0.0
+    mark_destroyed(mut s, idx)
+    break_welds_of(mut s, idx)
+    burst(mut s, s.bodies[o + 0], SEA_Y + 0.25, s.bodies[o + 2], 14, 1.6, 0.8, 0.30, 0.45, 0.62, 0.78, 1.6, 0.35)
+    spawn_ring(mut s, s.bodies[o + 0], SEA_Y + 0.12, s.bodies[o + 2], 1.0)
 }
 
 fn impact_effects(mut s: State, idx: u64, impact: f32, px: f32, py: f32, pz: f32) {
@@ -473,7 +515,7 @@ fn support_check(mut s: State) {
     for i in 0..MAX_BODIES {
         let o = i * BODY_STRIDE
         if s.bodies[o + 16] > 0.0 {
-            let surf = surface_y(s.bodies[o + 0], s.bodies[o + 2])
+            let surf = surface_y(s.header[25], s.bodies[o + 0], s.bodies[o + 2])
             let bottom = s.bodies[o + 1] - s.bodies[o + 21]
             // Seeds are structural ground contact: footing blocks,
             // lamp bases, low squat bodies. Tall slender pieces
@@ -483,7 +525,7 @@ fn support_check(mut s: State) {
             // real walls are destroyed (measured: roof hung).
             let kind = s.bodies[o + 13]
             let structural = is_structural(kind) && (is_block(kind) || kind == KIND_STONE || kind == KIND_LAMP_POST || s.bodies[o + 21] < 0.75)
-            if s.bodies[o + 1] < 0.85 || (structural && surf > -100.0 && bottom < surf + 0.30) {
+            if (s.bodies[o + 1] < 0.85 && surf > 0.0) || (structural && surf > -100.0 && bottom < surf + 0.30) {
                 supported[i] = 1.0
             }
         }
@@ -626,7 +668,20 @@ fn step_physics(mut s: State, dt: f32) {
     // Balls: integrate, trail, floors, sea
     for bi in 0..MAX_BALLS {
         let bo = bi * BALL_STRIDE
-        if s.balls[bo + 6] > 0.0 {
+        if s.balls[bo + 6] > 0.0 && s.balls[bo + 10] > 0.0 {
+            // Sinking ball (0018): damped descent, fade, then gone.
+            s.balls[bo + 10] -= dt
+            s.balls[bo + 3] *= 1.0 - 3.0 * dt
+            s.balls[bo + 5] *= 1.0 - 3.0 * dt
+            s.balls[bo + 4] += (-0.95 - s.balls[bo + 4]) * clampf(4.0 * dt, 0.0, 1.0)
+            s.balls[bo + 0] += s.balls[bo + 3] * dt
+            s.balls[bo + 1] += s.balls[bo + 4] * dt
+            s.balls[bo + 2] += s.balls[bo + 5] * dt
+            if s.balls[bo + 10] <= 0.0 {
+                s.balls[bo + 6] = 0.0
+                s.balls[bo + 10] = 0.0
+            }
+        } else if s.balls[bo + 6] > 0.0 {
             s.balls[bo + 7] += dt
             s.balls[bo + 4] -= grav * dt
             s.balls[bo + 0] += s.balls[bo + 3] * dt
@@ -635,7 +690,7 @@ fn step_physics(mut s: State, dt: f32) {
             if s.balls[bo + 7] < 2.5 && rand01(mut s) < 0.30 {
                 spawn_particle(mut s, s.balls[bo + 0], s.balls[bo + 1], s.balls[bo + 2], 0.0, 0.25, 0.0, 0.85, 0.24, 0.52, 0.50, 0.47, -0.12)
             }
-            let floor = surface_y(s.balls[bo + 0], s.balls[bo + 2])
+            let floor = surface_y(s.header[25], s.balls[bo + 0], s.balls[bo + 2])
             if floor > -100.0 && s.balls[bo + 1] < floor + BALL_R && s.balls[bo + 4] < 0.0 {
                 s.balls[bo + 1] = floor + BALL_R
                 let impact = -s.balls[bo + 4]
@@ -650,12 +705,19 @@ fn step_physics(mut s: State, dt: f32) {
                     burst(mut s, s.balls[bo + 0], floor + 0.15, s.balls[bo + 2], 5, 1.2, 1.3, 0.36, 0.50, 0.46, 0.40, 0.45, -0.15)
                 }
             }
-            let ex = s.balls[bo + 0] / 31.0
-            let ez = s.balls[bo + 2] / 21.5
-            if ex * ex + ez * ez > 1.0 && s.balls[bo + 1] < SEA_Y + 0.3 {
-                burst(mut s, s.balls[bo + 0], SEA_Y + 0.4, s.balls[bo + 2], 36, 3.2, 0.9, 0.40, 0.58, 0.76, 0.90, 3.2, 0.42)
+            // Water entry (0018): off-island in a water chapter.
+            // Explosive balls detonate on the surface; standard
+            // balls splash subtly and sink out of sight.
+            if chapter_has_water(s.header[25]) && !on_island(s.balls[bo + 0], s.balls[bo + 2])
+                && s.balls[bo + 1] < SEA_Y + 0.3 && s.balls[bo + 4] < 2.0 {
+                burst(mut s, s.balls[bo + 0], SEA_Y + 0.25, s.balls[bo + 2], 16, 1.8, 0.8, 0.30, 0.45, 0.62, 0.78, 1.8, 0.35)
                 spawn_ring(mut s, s.balls[bo + 0], SEA_Y + 0.12, s.balls[bo + 2], 1.0)
-                s.balls[bo + 6] = 0.0
+                if s.balls[bo + 8] > 1.5 {
+                    s.balls[bo + 6] = 0.0
+                    explode(mut s, s.balls[bo + 0], SEA_Y + 0.5, s.balls[bo + 2], 1.0)
+                } else {
+                    s.balls[bo + 10] = 1.2
+                }
             }
             if s.balls[bo + 7] > 11.0 {
                 s.balls[bo + 6] = 0.0
@@ -665,7 +727,25 @@ fn step_physics(mut s: State, dt: f32) {
     // Bodies: integrate awake bodies, sleep management
     for i in 0..MAX_BODIES {
         let o = i * BODY_STRIDE
-        if s.bodies[o + 16] > 0.0 && s.bodies[o + 27] <= 0.0 {
+        if s.bodies[o + 16] > 0.0 && s.bodies[o + 32] > 0.0 {
+            // Sinking (0018): no gravity/collisions, damped descent
+            // with slow tumble, alpha fade, clear at timer end.
+            s.bodies[o + 32] -= dt
+            s.bodies[o + 33] = clampf(s.bodies[o + 32] / 1.5, 0.0, 1.0)
+            s.bodies[o + 3] *= 1.0 - 2.5 * dt
+            s.bodies[o + 5] *= 1.0 - 2.5 * dt
+            s.bodies[o + 4] += (-1.05 - s.bodies[o + 4]) * clampf(3.5 * dt, 0.0, 1.0)
+            s.bodies[o + 10] *= 1.0 - 2.0 * dt
+            s.bodies[o + 11] *= 1.0 - 2.0 * dt
+            s.bodies[o + 12] *= 1.0 - 2.0 * dt
+            s.bodies[o + 0] += s.bodies[o + 3] * dt
+            s.bodies[o + 1] += s.bodies[o + 4] * dt
+            s.bodies[o + 2] += s.bodies[o + 5] * dt
+            if s.bodies[o + 32] <= 0.0 {
+                s.bodies[o + 32] = 0.0
+                clear_body(mut s, i, points_for(s.bodies[o + 13]))
+            }
+        } else if s.bodies[o + 16] > 0.0 && s.bodies[o + 27] <= 0.0 {
             s.bodies[o + 4] -= grav * dt
             let lin_damp = 1.0 - 0.06 * dt
             let ang_damp = 1.0 - 0.50 * dt
@@ -751,7 +831,9 @@ fn step_physics(mut s: State, dt: f32) {
                 s.bodies[o + 11] *= 0.52
                 s.bodies[o + 12] *= 0.52
             }
-            // No sleeping in mid-air (0014): blast-launched pieces
+            // No sleeping in mid-air (0014; 0018 adds vy gates so a body
+            // falling off the island edge to sand/water cannot sleep
+            // during its slow first frames): blast-launched pieces
             // used to sleep at trajectory apex and hang at y~7.
             // Sleep only low, near authored home (standing
             // structure), or near a surface; island sleep below
@@ -760,10 +842,10 @@ fn step_physics(mut s: State, dt: f32) {
             let home_dy = s.bodies[o + 1] - s.bodies[o + 29]
             let home_dz = s.bodies[o + 2] - s.bodies[o + 30]
             let home_disp2 = home_dx * home_dx + home_dy * home_dy + home_dz * home_dz
-            let surf_here = surface_y(s.bodies[o + 0], s.bodies[o + 2])
+            let surf_here = surface_y(s.header[25], s.bodies[o + 0], s.bodies[o + 2])
             let sleep_allowed = s.bodies[o + 1] < 2.8 || home_disp2 < 0.25
                 || (surf_here > -100.0 && s.bodies[o + 1] - s.bodies[o + 21] < surf_here + 0.45)
-            if sleep_allowed && speed2 < 0.30 && ang2 < 0.45 {
+            if sleep_allowed && speed2 < 0.30 && ang2 < 0.45 && s.bodies[o + 4] > -0.4 {
                 s.bodies[o + 26] += dt
                 if s.bodies[o + 26] > 0.07 {
                     s.bodies[o + 27] = 1.0
@@ -792,7 +874,7 @@ fn step_physics(mut s: State, dt: f32) {
             // handled by the strict sleep above + weld timer rules.
             let displaced = s.bodies[o + 29] - s.bodies[o + 1] > 1.2
             let forced_ok = sleep_allowed && (s.bodies[o + 31] > 0.0 || s.bodies[o + 1] < 2.2 || displaced)
-            if forced_ok && speed2 < 3.24 && ang2 < 6.25 {
+            if forced_ok && speed2 < 3.24 && ang2 < 6.25 && s.bodies[o + 4] > -0.8 {
                 s.bodies[o + 17] += dt
                 if s.bodies[o + 17] > 0.22 {
                     s.bodies[o + 27] = 1.0
@@ -818,7 +900,7 @@ fn step_physics(mut s: State, dt: f32) {
     let next_body: [u64; 768] = [0; 768]
     for i in 0..MAX_BODIES {
         let o = i * BODY_STRIDE
-        if s.bodies[o + 16] > 0.0 {
+        if s.bodies[o + 16] > 0.0 && s.bodies[o + 32] <= 0.0 {
             let cx = ((s.bodies[o + 0] + 64.0) / 2.4).to_u64()
             let cy = ((s.bodies[o + 1] + 64.0) / 2.4).to_u64()
             let cz = ((s.bodies[o + 2] + 64.0) / 2.4).to_u64()
@@ -1095,10 +1177,10 @@ fn step_physics(mut s: State, dt: f32) {
         // Ball vs body (sphere vs OBB)
         for bi in 0..MAX_BALLS {
             let bo = bi * BALL_STRIDE
-            if s.balls[bo + 6] > 0.0 {
+            if s.balls[bo + 6] > 0.0 && s.balls[bo + 10] <= 0.0 {
                 for i in 0..MAX_BODIES {
                     let o = i * BODY_STRIDE
-                    if s.bodies[o + 16] > 0.0 && s.balls[bo + 6] > 0.0 {
+                    if s.bodies[o + 16] > 0.0 && s.bodies[o + 32] <= 0.0 && s.balls[bo + 6] > 0.0 {
                         let rr = s.bodies[o + 15] + BALL_R
                         let cdx = s.balls[bo + 0] - s.bodies[o + 0]
                         let cdy = s.balls[bo + 1] - s.bodies[o + 1]
@@ -1236,7 +1318,7 @@ fn step_physics(mut s: State, dt: f32) {
         // Body corners vs static surfaces
         for i in 0..MAX_BODIES {
             let o = i * BODY_STRIDE
-            if s.bodies[o + 16] > 0.0 && s.bodies[o + 27] <= 0.0 {
+            if s.bodies[o + 16] > 0.0 && s.bodies[o + 27] <= 0.0 && s.bodies[o + 32] <= 0.0 {
                 let axes: [f32; 9] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
                 cached_axes(mut s, i, mut axes)
                 for c in 0..8 {
@@ -1246,7 +1328,7 @@ fn step_physics(mut s: State, dt: f32) {
                     let px = s.bodies[o + 0] + axes[0] * s.bodies[o + 20] * sx + axes[3] * s.bodies[o + 21] * sy + axes[6] * s.bodies[o + 22] * sz
                     let py = s.bodies[o + 1] + axes[1] * s.bodies[o + 20] * sx + axes[4] * s.bodies[o + 21] * sy + axes[7] * s.bodies[o + 22] * sz
                     let pz = s.bodies[o + 2] + axes[2] * s.bodies[o + 20] * sx + axes[5] * s.bodies[o + 21] * sy + axes[8] * s.bodies[o + 22] * sz
-                    let surf = surface_y(px, pz)
+                    let surf = surface_y(s.header[25], px, pz)
                     if surf > -100.0 && py < surf {
                         let vn = solve_static(mut s, i, 0.0, 1.0, 0.0, surf - py, px, surf, pz, 1.0)
                         if iter == 0 && vn < -3.0 {
@@ -1286,7 +1368,7 @@ fn step_physics(mut s: State, dt: f32) {
                         let hdy = s.bodies[o + 1] - s.bodies[o + 29]
                         let hdz = s.bodies[o + 2] - s.bodies[o + 30]
                         let near_home = hdx * hdx + hdy * hdy + hdz * hdz < 0.25
-                        if sp2 < 1.69 && ang2 < 9.0 && (s.bodies[o + 1] < 2.8 || near_home) {
+                        if sp2 < 1.69 && ang2 < 9.0 && s.bodies[o + 4] > -0.8 && (s.bodies[o + 1] < 2.8 || near_home) {
                             s.bodies[o + 27] = 1.0
                             s.bodies[o + 3] = 0.0
                             s.bodies[o + 4] = 0.0
@@ -1321,14 +1403,16 @@ fn step_physics(mut s: State, dt: f32) {
                 burst(mut s, s.bodies[o + 0], s.bodies[o + 1], s.bodies[o + 2], 2, 0.7, 1.3, 0.32, 0.50, 0.46, 0.41, 0.35, -0.13)
             }
         }
-        if s.bodies[o + 16] > 0.0 {
-            let ex = s.bodies[o + 0] / 31.0
-            let ez = s.bodies[o + 2] / 21.5
-            if ex * ex + ez * ez > 1.0 && s.bodies[o + 1] < SEA_Y + 0.3 {
-                burst(mut s, s.bodies[o + 0], SEA_Y + 0.4, s.bodies[o + 2], 30, 3.0, 0.9, 0.42, 0.58, 0.76, 0.90, 3.0, 0.42)
-                spawn_ring(mut s, s.bodies[o + 0], SEA_Y + 0.12, s.bodies[o + 2], 1.0)
-                clear_body(mut s, i, points_for(s.bodies[o + 13]))
-            }
+        // Drowning (0018): centre off the island and bottom at
+        // the waterline in a water chapter. Desert pieces land
+        // on the sand plain instead (surface_y). The y < SEA_Y-4
+        // clause is a safety net so nothing falls forever.
+        if s.bodies[o + 16] > 0.0 && s.bodies[o + 32] <= 0.0
+            && chapter_has_water(s.header[25])
+            && ((!on_island(s.bodies[o + 0], s.bodies[o + 2])
+                 && s.bodies[o + 1] - s.bodies[o + 21] < SEA_Y + 0.25)
+                || s.bodies[o + 1] < SEA_Y - 4.0) {
+            start_drowning(mut s, i)
         }
     }
 }

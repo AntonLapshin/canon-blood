@@ -139,3 +139,30 @@ intentional goal/visual changes; drift called out with cause.
   phase B remainder.
 - Post-processing render target / bloom — phase C.
 - Packet impact events for positional audio — phase C.
+
+## 0018 — island fix, drowning, imported CC0 models
+
+- Root cause of scenery outside the island: physics/scenery
+  normalized by the island cylinder's diameters (31.0/21.5)
+  instead of radii (15.5/10.75). Single-source `ISLAND_RX/RZ` +
+  `island_q()` in core.blood; surface/drowning/scatter all use it.
+  Packet radius audit (Node ABI test, all 41 levels): worst ground
+  scenery centre q 1.77 (Ch1 grass) / 1.82 (Ch2) / 1.77 (Ch3)
+  before → 0.934 after; authored bodies ≤ 0.987. Exemptions are
+  explicit: boat/clouds, sea/island, distant mesas/far pier,
+  cannon pier (now deck + posts, reads as built).
+- Drowning: body/ball state in expanded strides (body 36, ball
+  12). Water chapters sink+fade ~1.5 s/1.2 s, welds cut, score
+  once; explosive balls detonate on water; desert surface is the
+  sand plain (SAND_Y), no drowning there.
+- Models: 30 CC0 Kenney models (ASSETS.md), converter
+  `tools/convert-models.mjs` → generated `host/models.js`
+  (quantized base64, baked vertex colours). Mesh kinds 6..35,
+  packet header 80 floats with counts at [32..68], regions sum
+  3816/4096 instances. Host draws per-kind instanced with vertex
+  colours (MAT_MODEL) + MAT_CLOUD; shadow pass includes models
+  except clouds. Barrel/container bodies use models; blocks keep
+  chamfered boxes.
+- Remaining: real CC0 cloud model when downloadable (Drive quota
+  2027-01-01), step_physics decomposition, segmented long members,
+  post/bloom, packet impact events for positional audio.

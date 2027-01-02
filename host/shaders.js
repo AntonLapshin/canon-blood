@@ -11,11 +11,13 @@ layout(location=3) in vec3 iScale;
 layout(location=4) in vec4 iQuat;
 layout(location=5) in vec4 iColor;
 layout(location=6) in float iMat;
+layout(location=7) in vec3 aColor;
 uniform mat4 uVP;
 uniform mat4 uLightVP;
 uniform float uTime;
 out vec3 vNormal; out vec3 vWorld; out vec4 vColor; out vec3 vLocal;
 out vec3 vLocalM; out vec3 vScale; out vec4 vQuat; out vec3 vLocalNormal;
+out vec3 vVertColor;
 out vec2 vClip;
 out float vMat; out vec4 vShadowPos;
 vec3 qrot(vec4 q, vec3 v) { return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
@@ -37,6 +39,7 @@ void main() {
   vMat = iMat;
   vNormal = normalize(qrot(iQuat, aNormal / max(iScale, vec3(0.001))));
   vColor = iColor;
+  vVertColor = aColor;
   vShadowPos = uLightVP * vec4(world, 1.0);
   vec4 clip = uVP * vec4(world, 1.0);
   vClip = clip.xy / max(clip.w, 0.001);
@@ -46,6 +49,7 @@ export const MESH_FS = `#version 300 es
 precision highp float;
 in vec3 vNormal; in vec3 vWorld; in vec4 vColor; in vec3 vLocal;
 in vec3 vLocalM; in vec3 vScale; in vec4 vQuat; in vec3 vLocalNormal;
+in vec3 vVertColor;
 in vec2 vClip;
 in float vMat; in vec4 vShadowPos;
 uniform vec3 uCam; uniform float uTime;
@@ -76,6 +80,10 @@ vec3 aces(vec3 x) {
 }
 void main() {
   vec3 base = vColor.rgb;
+  // Imported models (0018): baked vertex colours x instance tint.
+  // Clouds ignore vertex colour (white rock geometry, soft alpha).
+  if (int(vMat + 0.5) == 23) base = vColor.rgb * vVertColor;
+  if (int(vMat + 0.5) == 24) base = vColor.rgb;
   float alpha = vColor.a;
   float rough = 0.85;
   float metalness = 0.0;
@@ -209,6 +217,10 @@ void main() {
     float rust = smoothstep(0.62, 0.95, noise(lp.xy * 4.0 + lp.z * 3.0));
     base = mix(base, vec3(0.42, 0.26, 0.16), rust * 0.45);
     base *= 0.94 + noise(lp.zy * 16.0) * 0.10;
+  } else if (mat == 23) {    // imported CC0 model (0018)
+    rough = 0.82;
+  } else if (mat == 24) {    // cloud (0018): flat, unshadowed feel
+    rough = 1.0;
   }
   // Rounded-edge look for box pieces: bend the normal toward the edge
   // and darken the arris, so pieces catch a highlight like bevelled
@@ -235,7 +247,7 @@ void main() {
   // Hemisphere light: cool sky from above, warm ground bounce below.
   // (Per-piece colour variation is baked in Blood by body index now.)
   vec3 hemiCol = mix(vec3(0.40, 0.33, 0.23), vec3(0.46, 0.59, 0.80), n.y * 0.5 + 0.5);
-  float shadow = (mat == 7) ? 1.0 : shadowFactor();
+  float shadow = (mat == 7 || mat == 24) ? 1.0 : shadowFactor();
   vec3 col = base * (hemiCol * 0.92 + vec3(1.06, 0.96, 0.82) * diff * 1.05 * shadow)
            + specCol * spec * shadow;
   // fake ambient occlusion near the ground / slab
@@ -245,6 +257,7 @@ void main() {
   float dist = length(uCam - vWorld);
   float fog = smoothstep(60.0, 190.0, dist);
   col = mix(col, vec3(0.62, 0.76, 0.90), fog * 0.8);
+  if (mat == 24) col = mix(col, vec3(1.04, 1.02, 1.0), 0.55);
   col = aces(col * 1.12);
   // Warm grade + slight saturation + vignette (in-shader, no post pass)
   col *= vec3(1.03, 1.0, 0.96);

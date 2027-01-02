@@ -241,7 +241,7 @@ fn build_level1(mut s: State) -> u64 {
     }
     // Side fence panels
     for fi in 0..4 {
-        add_body(mut s, n, KIND_WOOD, 6.0 + fi.to_f32() * 1.9, 0.95, 7.6, 1.8, 0.92, 0.95, 0.06)
+        add_body(mut s, n, KIND_WOOD, 5.6 + fi.to_f32() * 1.85, 0.95, 6.9, 1.8, 0.92, 0.95, 0.06)
         n += 1
     }
     // Explosive barrels inside the house (0014): garage, living
@@ -257,8 +257,8 @@ fn build_level1(mut s: State) -> u64 {
     n += 1
     // Terrace lamp posts flanking the cannon (destructible, 0013;
     // were scenery instances in build_packet).
-    n = build_lamp(mut s, n, CANNON_X + 0.6, -4.7, 0.22, 3.1)
-    n = build_lamp(mut s, n, CANNON_X + 0.6, 4.7, 0.22, 3.1)
+    n = build_lamp(mut s, n, -13.2, -4.3, 0.22, 3.1)
+    n = build_lamp(mut s, n, -13.2, 4.3, 0.22, 3.1)
     n
 }
 
@@ -643,7 +643,7 @@ fn build_level2(mut s: State) -> u64 {
     n += 1
     // Yard lamp post (destructible, 0013) + terrace lamps.
     n = build_lamp(mut s, n, 2.7, 4.7, 0.22, 3.7)
-    n = build_lamp(mut s, n, CANNON_X + 0.6, -4.7, 0.22, 3.1)
-    n = build_lamp(mut s, n, CANNON_X + 0.6, 4.7, 0.22, 3.1)
+    n = build_lamp(mut s, n, -13.2, -4.3, 0.22, 3.1)
+    n = build_lamp(mut s, n, -13.2, 4.3, 0.22, 3.1)
     n
 }

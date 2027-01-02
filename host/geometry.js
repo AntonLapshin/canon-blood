@@ -1,6 +1,8 @@
-// Canon Blood geometry (0017): instanced mesh shapes. Higher
-// segment counts than 0016 (sphere 28x20, cylinder 32) and a
-// chamfered box — more polygons per instance, same instance count.
+// Canon Blood geometry: instanced mesh shapes. Procedural kinds
+// 0..5 (chamfered box, sphere, cylinder, cone, plane, ring) plus
+// 30 imported CC0 model kinds 6..35 from models.js (0018, see
+// ASSETS.md). All geometry is unit-cube centred; models carry
+// baked vertex colours (attribute 7), procedural meshes white.
 
 // ---------------------------------------------------------------- geometry
 export function boxGeometry() {
@@ -79,6 +81,28 @@ export function cylinderGeometry(seg = 32, cone = false) {
   }
   return { pos, nor, idx };
 }
+import { MODELS } from './models.js';
+export { MODELS };
+
+function decodeB64(str, Type) {
+  const bin = atob(str);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Type(bytes.buffer);
+}
+export function modelGeometry(model) {
+  const qpos = decodeB64(model.pos, Int16Array);
+  const qnor = decodeB64(model.nor, Int8Array);
+  const qcol = decodeB64(model.col, Uint8Array);
+  const pos = new Float32Array(qpos.length);
+  const nor = new Float32Array(qnor.length);
+  const col = new Float32Array(qcol.length);
+  for (let i = 0; i < qpos.length; i++) pos[i] = qpos[i] / 65534;
+  for (let i = 0; i < qnor.length; i++) nor[i] = qnor[i] / 127;
+  for (let i = 0; i < qcol.length; i++) col[i] = Math.pow(qcol[i] / 255, 2.2);
+  return { pos, nor, col, idx: decodeB64(model.idx, Uint16Array) };
+}
+
 export function makeMesh(gl, geo) {
   const vao = gl.createVertexArray();
   gl.bindVertexArray(vao);
@@ -90,10 +114,15 @@ export function makeMesh(gl, geo) {
   gl.bindBuffer(gl.ARRAY_BUFFER, nb);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(geo.nor), gl.STATIC_DRAW);
   gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
+  const cb = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, cb);
+  const col = geo.col || new Float32Array(geo.pos.length).fill(1);
+  gl.bufferData(gl.ARRAY_BUFFER, col instanceof Float32Array ? col : new Float32Array(col), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(7); gl.vertexAttribPointer(7, 3, gl.FLOAT, false, 0, 0);
   const ib = gl.createBuffer();
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib);
-  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(geo.idx), gl.STATIC_DRAW);
-  return { vao, count: geo.idx.length };
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, geo.idx instanceof Uint16Array ? geo.idx : new Uint32Array(geo.idx), gl.STATIC_DRAW);
+  return { vao, count: geo.idx.length, indexType: geo.idx instanceof Uint16Array ? gl.UNSIGNED_SHORT : gl.UNSIGNED_INT };
 }
 export function planeGeometry(seg = 96) {
   const pos = [], nor = [], idx = [];
@@ -119,6 +148,7 @@ export function ringGeometry(seg = 72) {
 export function makeMeshes(gl) {
   return [makeMesh(gl, boxGeometry()), makeMesh(gl, sphereGeometry()),
           makeMesh(gl, cylinderGeometry(32, false)), makeMesh(gl, cylinderGeometry(28, true)),
-          makeMesh(gl, planeGeometry()), makeMesh(gl, ringGeometry())];
+          makeMesh(gl, planeGeometry()), makeMesh(gl, ringGeometry()),
+          ...MODELS.map((m) => makeMesh(gl, modelGeometry(m)))];
 }
 
